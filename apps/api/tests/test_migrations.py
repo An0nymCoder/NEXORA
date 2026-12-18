@@ -30,7 +30,19 @@ async def test_migrations_create_expected_tables_and_roundtrip(
         )
         tables = {row[0] for row in result.fetchall()}
 
-    expected = {"users", "organization", "departments", "agents", "audit_logs", "alembic_version"}
+    expected = {
+        "users",
+        "organization",
+        "departments",
+        "agents",
+        "audit_logs",
+        "roles",
+        "permissions",
+        "role_permissions",
+        "user_roles",
+        "events",
+        "alembic_version",
+    }
     assert expected.issubset(tables)
 
     alembic_bin = Path(sys.executable).parent / "alembic"

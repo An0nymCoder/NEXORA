@@ -11,11 +11,38 @@ from app.core.security import hash_password
 from app.database.models.agent import Agent
 from app.database.models.department import Department
 from app.database.models.organization import Organization
+from app.database.models.rbac import Permission, Role, RolePermission, UserRole
 from app.modules.agents.roster_loader import load_agent_roster
 from app.repositories.audit_repository import AuditRepository
 from app.repositories.user_repository import UserRepository
 
 logger = logging.getLogger(__name__)
+
+_PERMISSION_DEFINITIONS: dict[str, str] = {
+    "org:read": "Consulter l'organisation NEXORA",
+    "org:write": "Modifier les informations autorisées de l'organisation",
+    "department:read": "Consulter les départements et leurs agents",
+    "department:write": "Modifier les informations autorisées d'un département",
+    "department:delete": "Supprimer un département sans dépendances actives",
+    "agent:read": "Consulter les fiches d'agents",
+    "agent:write": "Modifier les métadonnées autorisées d'une fiche agent",
+    "audit:read": "Consulter le journal d'audit de sécurité",
+    "events:read": "Lire l'historique des événements temps réel",
+    "events:stream": "Souscrire au flux Server-Sent Events",
+}
+
+_ROLE_PERMISSIONS_MAP: dict[str, list[str]] = {
+    "ceo": list(_PERMISSION_DEFINITIONS.keys()),
+    "member": [
+        "org:read",
+        "department:read",
+        "agent:read",
+        "events:read",
+        "events:stream",
+    ],
+    # AI agents never hold human/governance admin permissions
+    "ai_agent": [],
+}
 
 _DEPARTMENT_DEFINITIONS: list[dict[str, Any]] = [
     {
@@ -60,11 +87,56 @@ _DEPARTMENT_DEFINITIONS: list[dict[str, Any]] = [
 ]
 
 
+async def _ensure_rbac_seed(session: AsyncSession) -> dict[str, Role]:
+    existing_perms = {
+        p.code: p for p in (await session.execute(select(Permission))).scalars().all()
+    }
+    for code, desc in _PERMISSION_DEFINITIONS.items():
+        if code not in existing_perms:
+            perm = Permission(code=code, description=desc)
+            session.add(perm)
+            await session.flush()
+            existing_perms[code] = perm
+
+    existing_roles = {r.name: r for r in (await session.execute(select(Role))).scalars().all()}
+    for role_name, perm_codes in _ROLE_PERMISSIONS_MAP.items():
+        role = existing_roles.get(role_name)
+        if role is None:
+            role = Role(
+                name=role_name,
+                description=f"Rôle système {role_name}",
+                is_system=True,
+            )
+            session.add(role)
+            await session.flush()
+            existing_roles[role_name] = role
+
+        existing_links = {
+            row[0]
+            for row in (
+                await session.execute(
+                    select(RolePermission.permission_id).where(
+                        RolePermission.role_id == role.id
+                    )
+                )
+            ).fetchall()
+        }
+        for code in perm_codes:
+            perm = existing_perms[code]
+            if perm.id not in existing_links:
+                session.add(RolePermission(role_id=role.id, permission_id=perm.id))
+
+    await session.flush()
+    return existing_roles
+
+
 async def bootstrap_initial_data(session: AsyncSession, settings: Settings) -> dict[str, int]:
-    """Idempotently seed the CEO user, NEXORA organization, departments, and agent catalog."""
+    """Idempotently seed RBAC roles/permissions, CEO user, org, departments, and agents."""
     users = UserRepository(session)
     audit = AuditRepository(session)
     stats = {"ceo_created": 0, "departments_created": 0, "agents_created": 0}
+
+    roles_by_name = await _ensure_rbac_seed(session)
 
     ceo = await users.get_by_email(settings.CEO_EMAIL)
     if ceo is None:
@@ -84,6 +156,19 @@ async def bootstrap_initial_data(session: AsyncSession, settings: Settings) -> d
             target_id=str(ceo.id),
             details={"email": ceo.email, "role": ceo.role},
         )
+
+    ceo_role = roles_by_name.get("ceo")
+    if ceo_role is not None:
+        link_exists = (
+            await session.execute(
+                select(UserRole).where(
+                    UserRole.user_id == ceo.id,
+                    UserRole.role_id == ceo_role.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if link_exists is None:
+            session.add(UserRole(user_id=ceo.id, role_id=ceo_role.id))
 
     org_result = await session.execute(select(Organization).where(Organization.slug == "nexora"))
     org = org_result.scalar_one_or_none()

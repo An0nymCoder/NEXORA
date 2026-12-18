@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Any
 
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import redact_sensitive
@@ -42,3 +44,47 @@ class AuditRepository:
         self.session.add(entry)
         await self.session.flush()
         return entry
+
+    async def list_logs(
+        self,
+        *,
+        page: int = 1,
+        page_size: int = 25,
+        action: str | None = None,
+        target_type: str | None = None,
+        status: str | None = None,
+        actor_user_id: uuid.UUID | None = None,
+        correlation_id: str | None = None,
+        date_from: datetime | None = None,
+        date_to: datetime | None = None,
+    ) -> tuple[list[AuditLog], int]:
+        stmt = select(AuditLog)
+        count_stmt = select(func.count()).select_from(AuditLog)
+
+        filters = []
+        if action:
+            filters.append(AuditLog.action.ilike(f"%{action.strip()}%"))
+        if target_type:
+            filters.append(AuditLog.target_type == target_type.strip())
+        if status:
+            filters.append(AuditLog.status == status.strip())
+        if actor_user_id:
+            filters.append(AuditLog.actor_user_id == actor_user_id)
+        if correlation_id:
+            filters.append(AuditLog.correlation_id == correlation_id.strip())
+        if date_from:
+            filters.append(AuditLog.created_at >= date_from)
+        if date_to:
+            filters.append(AuditLog.created_at <= date_to)
+
+        if filters:
+            stmt = stmt.where(*filters)
+            count_stmt = count_stmt.where(*filters)
+
+        total_res = await self.session.execute(count_stmt)
+        total = int(total_res.scalar_one())
+
+        offset = (page - 1) * page_size
+        stmt = stmt.order_by(AuditLog.created_at.desc()).offset(offset).limit(page_size)
+        rows = await self.session.execute(stmt)
+        return list(rows.scalars().all()), total

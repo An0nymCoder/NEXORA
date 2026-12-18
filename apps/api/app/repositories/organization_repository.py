@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from sqlalchemy import select
+import uuid
+
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.models.agent import Agent
@@ -18,7 +20,7 @@ class OrganizationRepository:
         result = await self.session.execute(select(Organization).where(Organization.slug == slug))
         return result.scalar_one_or_none()
 
-    async def list_departments(self, organization_id) -> list[Department]:
+    async def list_departments(self, organization_id: uuid.UUID) -> list[Department]:
         result = await self.session.execute(
             select(Department)
             .where(Department.organization_id == organization_id)
@@ -26,10 +28,40 @@ class OrganizationRepository:
         )
         return list(result.scalars().all())
 
-    async def list_agents(self, organization_id) -> list[Agent]:
+    async def get_department_by_id(self, department_id: uuid.UUID) -> Department | None:
         result = await self.session.execute(
-            select(Agent)
-            .where(Agent.organization_id == organization_id)
-            .order_by(Agent.phase.asc(), Agent.is_lead.desc(), Agent.display_name.asc())
+            select(Department).where(Department.id == department_id)
         )
+        return result.scalar_one_or_none()
+
+    async def count_agents_in_department(self, department_id: uuid.UUID) -> int:
+        result = await self.session.execute(
+            select(func.count()).select_from(Agent).where(Agent.department_id == department_id)
+        )
+        return int(result.scalar_one())
+
+    async def list_agents(
+        self,
+        organization_id: uuid.UUID,
+        *,
+        department_slug: str | None = None,
+        phase: int | None = None,
+        is_enabled: bool | None = None,
+    ) -> list[Agent]:
+        stmt = select(Agent).where(Agent.organization_id == organization_id)
+        if department_slug:
+            stmt = stmt.join(Department, Department.id == Agent.department_id).where(
+                Department.slug == department_slug
+            )
+        if phase is not None:
+            stmt = stmt.where(Agent.phase == phase)
+        if is_enabled is not None:
+            stmt = stmt.where(Agent.is_enabled == is_enabled)
+
+        stmt = stmt.order_by(Agent.phase.asc(), Agent.is_lead.desc(), Agent.display_name.asc())
+        result = await self.session.execute(stmt)
         return list(result.scalars().all())
+
+    async def get_agent_by_id(self, agent_id: uuid.UUID) -> Agent | None:
+        result = await self.session.execute(select(Agent).where(Agent.id == agent_id))
+        return result.scalar_one_or_none()
