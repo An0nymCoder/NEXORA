@@ -10,7 +10,18 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app.core.config import get_settings
 from app.database.base import Base
-from app.database.models import Agent, AuditLog, Department, Organization, User  # noqa: F401
+from app.database.models import (  # noqa: F401
+    Agent,
+    AuditLog,
+    Department,
+    EventRecord,
+    Organization,
+    Permission,
+    Role,
+    RolePermission,
+    User,
+    UserRole,
+)
 
 config = context.config
 
