@@ -1,13 +1,27 @@
 "use client";
 
 import { motion } from "framer-motion";
-import { Activity, AlertTriangle, Bot, Building2, Cpu, Database, RefreshCw, ShieldAlert } from "lucide-react";
+import {
+  Activity,
+  AlertTriangle,
+  Bot,
+  Building2,
+  ChevronRight,
+  Cpu,
+  Crown,
+  Database,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+} from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 import { AppShell } from "@/components/AppShell";
+import { useNexoraEvents } from "@/hooks/useNexoraEvents";
 import { ApiError, apiRequest } from "@/lib/api-client";
-import type { HealthResponse, OrganizationOverviewResponse } from "@/lib/types";
+import type { EventEnvelope, HealthResponse, OrganizationOverviewResponse } from "@/lib/types";
 
 interface DashboardViewProps {
   userEmail: string;
@@ -18,8 +32,10 @@ export function DashboardView({ userEmail }: DashboardViewProps) {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [overview, setOverview] = useState<OrganizationOverviewResponse | null>(null);
   const [selectedDept, setSelectedDept] = useState<string>("all");
+  const [showSpecialists, setShowSpecialists] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [lastLiveEvent, setLastLiveEvent] = useState<EventEnvelope | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -60,37 +76,87 @@ export function DashboardView({ userEmail }: DashboardViewProps) {
     void loadData();
   }, [loadData]);
 
+  const handleSseEvent = useCallback(
+    (event: EventEnvelope) => {
+      setLastLiveEvent(event);
+      if (
+        event.type === "organization.updated" ||
+        event.type === "department.updated" ||
+        event.type === "agent.updated" ||
+        event.type === "agent.status_changed" ||
+        event.type === "system.health_changed"
+      ) {
+        void loadData();
+      }
+    },
+    [loadData],
+  );
+
+  const { status: sseStatus, reconnect: reconnectSse } = useNexoraEvents({
+    enabled: true,
+    onEvent: handleSseEvent,
+  });
+
+  const departments = overview?.departments ?? [];
+  const managementDept = departments.find((d) => !d.is_operational || d.slug === "management");
+  const operationalDepts = departments.filter((d) => d.is_operational && d.slug !== "management");
+
   const leads = overview?.phase_1_leads ?? [];
-  const filteredLeads =
-    selectedDept === "all" ? leads : leads.filter((lead) => lead.department_slug === selectedDept);
+  const awaAgent = leads.find((a) => a.slug === "awa");
+  const specialists = overview?.phase_2_specialists ?? [];
+
+  const visibleOperationalDepts =
+    selectedDept === "all"
+      ? operationalDepts
+      : operationalDepts.filter((d) => d.slug === selectedDept);
 
   return (
-    <AppShell userEmail={userEmail}>
+    <AppShell userEmail={userEmail} sseStatus={sseStatus} onReconnectSse={reconnectSse}>
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <p className="font-mono text-xs uppercase tracking-[0.2em] text-nexora-cyan">
-              Siège opérationnel · Phase 1
+              Siège opérationnel · Phase 2
             </p>
             <h1 className="mt-1 text-2xl font-semibold text-white">
-              {overview?.organization?.name ?? "NEXORA"} — Tableau de bord CEO
+              {overview?.organization?.name ?? "NEXORA"} — Organigramme & Gouvernance
             </h1>
             <p className="mt-1 text-sm text-nexora-muted">
               {overview?.organization?.vision ??
-                "Vue de l'infrastructure, des départements et des cinq agents de pilotage."}
+                "Vue temps réel de l'organisation, des responsables et des spécialistes."}
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void loadData()}
-            disabled={loading}
-            className="inline-flex items-center gap-2 rounded-xl border border-nexora-border bg-nexora-panel px-3.5 py-2 font-mono text-xs text-nexora-text transition hover:border-nexora-cyan/60 disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            Actualiser
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/organization"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-nexora-violet/50 bg-nexora-violet/15 px-3.5 py-2 font-mono text-xs text-nexora-violet transition hover:bg-nexora-violet/25"
+            >
+              Administrer l&apos;organisation
+              <ChevronRight className="h-3.5 w-3.5" />
+            </Link>
+            <button
+              type="button"
+              onClick={() => void loadData()}
+              disabled={loading}
+              className="inline-flex items-center gap-2 rounded-xl border border-nexora-border bg-nexora-panel px-3.5 py-2 font-mono text-xs text-nexora-text transition hover:border-nexora-cyan/60 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+              Actualiser
+            </button>
+          </div>
         </div>
+
+        {lastLiveEvent ? (
+          <div className="flex items-center justify-between rounded-xl border border-nexora-cyan/30 bg-nexora-cyan/5 px-4 py-2 font-mono text-xs text-nexora-cyan">
+            <span>
+              Dernier événement SSE #{lastLiveEvent.sequence_id} : {lastLiveEvent.type}
+            </span>
+            <span className="text-nexora-muted">
+              {new Date(lastLiveEvent.created_at).toLocaleTimeString("fr-FR")}
+            </span>
+          </div>
+        ) : null}
 
         {error ? (
           <div
@@ -105,7 +171,7 @@ export function DashboardView({ userEmail }: DashboardViewProps) {
         {/* Statut backend & services */}
         <section aria-label="État des services" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div className="nexora-panel rounded-2xl p-4">
-            <div className="flex items-center justify-between text-xs font-mono uppercase tracking-wider text-nexora-muted">
+            <div className="flex items-center justify-between font-mono text-xs uppercase tracking-wider text-nexora-muted">
               <span>Backend FastAPI</span>
               <Activity className="h-4 w-4 text-nexora-cyan" />
             </div>
@@ -118,7 +184,7 @@ export function DashboardView({ userEmail }: DashboardViewProps) {
           </div>
 
           <div className="nexora-panel rounded-2xl p-4">
-            <div className="flex items-center justify-between text-xs font-mono uppercase tracking-wider text-nexora-muted">
+            <div className="flex items-center justify-between font-mono text-xs uppercase tracking-wider text-nexora-muted">
               <span>PostgreSQL</span>
               <Database className="h-4 w-4 text-nexora-violet" />
             </div>
@@ -134,7 +200,7 @@ export function DashboardView({ userEmail }: DashboardViewProps) {
           </div>
 
           <div className="nexora-panel rounded-2xl p-4">
-            <div className="flex items-center justify-between text-xs font-mono uppercase tracking-wider text-nexora-muted">
+            <div className="flex items-center justify-between font-mono text-xs uppercase tracking-wider text-nexora-muted">
               <span>Redis</span>
               <Cpu className="h-4 w-4 text-nexora-emerald" />
             </div>
@@ -150,57 +216,35 @@ export function DashboardView({ userEmail }: DashboardViewProps) {
           </div>
 
           <div className="nexora-panel rounded-2xl p-4">
-            <div className="flex items-center justify-between text-xs font-mono uppercase tracking-wider text-nexora-muted">
-              <span>Agents Phase 1</span>
+            <div className="flex items-center justify-between font-mono text-xs uppercase tracking-wider text-nexora-muted">
+              <span>Effectif Référencé</span>
               <Bot className="h-4 w-4 text-nexora-amber" />
             </div>
             <p className="mt-2 font-mono text-lg font-semibold text-white">
-              {overview ? `${leads.length} configurés` : loading ? "..." : "—"}
+              {overview ? `${leads.length} leads · ${overview.phase_2_specialists_count} spécialistes` : "—"}
             </p>
             <p className="mt-1 font-mono text-xs text-nexora-muted">
-              Phase 2 : {overview ? `${overview.phase_2_specialists_count} désactivés` : "—"}
+              Spécialistes actifs : {overview ? overview.phase_2_enabled_count : "—"} (verrouillés)
             </p>
           </div>
         </section>
 
-        {/* États vides explicites (aucune donnée fictive) */}
-        <section className="grid gap-4 md:grid-cols-2">
-          <div className="nexora-panel rounded-2xl p-5">
-            <div className="flex items-center justify-between">
-              <h2 className="font-mono text-xs uppercase tracking-wider text-nexora-muted">
-                Missions & Workflows
-              </h2>
-              <span className="rounded-full border border-nexora-border px-2.5 py-0.5 font-mono text-[11px] text-nexora-muted">
-                Phase 3+
-              </span>
-            </div>
-            <p className="mt-3 text-sm text-nexora-text">
-              Aucune mission enregistrée. Le moteur d&apos;exécution et la délégation d&apos;Awa seront construits à partir de la Phase 3.
-            </p>
-          </div>
-
-          <div className="nexora-panel rounded-2xl p-5">
-            <div className="flex items-center justify-between">
-              <h2 className="font-mono text-xs uppercase tracking-wider text-nexora-muted">
-                Approbations CEO en attente
-              </h2>
-              <ShieldAlert className="h-4 w-4 text-nexora-amber" />
-            </div>
-            <p className="mt-3 text-sm text-nexora-text">
-              Aucune décision en attente. Le circuit d&apos;approbation humaine des actions sensibles sera activé avec la gouvernance opérationnelle.
-            </p>
-          </div>
-        </section>
-
-        {/* Départements */}
-        <section className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        {/* Organigramme hiérarchique réel : CEO -> Awa (Direction transversale) -> 4 Départements opérationnels */}
+        <section aria-label="Organigramme hiérarchique" className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <Building2 className="h-4 w-4 text-nexora-cyan" />
-              <h2 className="text-lg font-semibold text-white">Départements NEXORA</h2>
+              <h2 className="text-lg font-semibold text-white">Hiérarchie organisationnelle NEXORA</h2>
             </div>
 
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowSpecialists((prev) => !prev)}
+                className="rounded-full border border-nexora-border bg-nexora-panel px-3 py-1 font-mono text-xs text-nexora-muted transition hover:text-white"
+              >
+                {showSpecialists ? "Masquer les 18 spécialistes" : "Afficher les 18 spécialistes"}
+              </button>
               <button
                 type="button"
                 onClick={() => setSelectedDept("all")}
@@ -210,21 +254,19 @@ export function DashboardView({ userEmail }: DashboardViewProps) {
                     : "border-nexora-border bg-nexora-panel text-nexora-muted hover:text-white"
                 }`}
               >
-                Tous ({leads.length})
+                Tous ({operationalDepts.length})
               </button>
-              {(overview?.departments ?? []).map((dept) => (
+              {operationalDepts.map((dept) => (
                 <button
                   key={dept.id}
                   type="button"
-                  onClick={() => setSelectedDept(dept.slug)}
+                  onClick={() => setSelectedDept(selectedDept === dept.slug ? "all" : dept.slug)}
                   className={`rounded-full border px-3 py-1 font-mono text-xs transition ${
                     selectedDept === dept.slug
                       ? "bg-nexora-panelSoft text-white"
                       : "border-nexora-border bg-nexora-panel text-nexora-muted hover:text-white"
                   }`}
-                  style={
-                    selectedDept === dept.slug ? { borderColor: dept.color_hex } : undefined
-                  }
+                  style={selectedDept === dept.slug ? { borderColor: dept.color_hex } : undefined}
                 >
                   {dept.name}
                 </button>
@@ -232,106 +274,200 @@ export function DashboardView({ userEmail }: DashboardViewProps) {
             </div>
           </div>
 
-          {overview && overview.departments.length === 0 ? (
-            <div className="nexora-panel rounded-2xl p-6 text-sm text-nexora-muted">
-              Aucun département enregistré en base de données.
+          {/* Niveau 1 : CEO Humain */}
+          <div className="nexora-panel rounded-2xl border-nexora-amber/40 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-nexora-amber/50 bg-nexora-amber/10 text-nexora-amber">
+                  <Crown className="h-5 w-5" />
+                </div>
+                <div>
+                  <span className="font-mono text-[11px] uppercase tracking-wider text-nexora-amber">
+                    Direction humaine
+                  </span>
+                  <h3 className="text-base font-semibold text-white">Founder &amp; CEO ({userEmail})</h3>
+                </div>
+              </div>
+              <span className="rounded-full border border-nexora-emerald/40 bg-nexora-emerald/10 px-3 py-1 font-mono text-xs text-nexora-emerald">
+                Autorité de validation finale
+              </span>
             </div>
-          ) : (
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-              {(overview?.departments ?? []).map((dept) => (
-                <button
-                  key={dept.id}
-                  type="button"
-                  onClick={() => setSelectedDept(selectedDept === dept.slug ? "all" : dept.slug)}
-                  className="nexora-panel rounded-2xl p-4 text-left transition hover:border-white/30"
-                  style={{ borderTopWidth: "3px", borderTopColor: dept.color_hex }}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-xs font-semibold text-white">{dept.name}</span>
-                    <span
-                      className="h-2.5 w-2.5 rounded-full"
-                      style={{ backgroundColor: dept.color_hex }}
-                    />
-                  </div>
-                  <p className="mt-2 line-clamp-3 text-xs text-nexora-muted">{dept.mission}</p>
-                  <div className="mt-3 flex items-center justify-between font-mono text-[11px] text-nexora-muted">
-                    <span>Lead : {dept.active_agents_count}</span>
-                    <span>Phase 2 : {dept.planned_agents_count}</span>
-                  </div>
-                </button>
-              ))}
-            </div>
-          )}
-        </section>
-
-        {/* Cinq agents de pilotage Phase 1 */}
-        <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-semibold text-white">
-              Agents de pilotage (Phase 1)
-            </h2>
-            <span className="font-mono text-xs text-nexora-muted">
-              Référentiel PostgreSQL · exécution inactive en Phase 1
-            </span>
           </div>
 
-          {loading && leads.length === 0 ? (
-            <div className="nexora-panel rounded-2xl p-6 font-mono text-sm text-nexora-muted">
-              Chargement des agents depuis l&apos;API...
+          {/* Niveau 2 : Awa — Direction transversale (management) */}
+          {managementDept ? (
+            <div
+              className="nexora-panel rounded-2xl p-5"
+              style={{ borderLeftWidth: "4px", borderLeftColor: managementDept.color_hex }}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded-full border border-nexora-cyan/60 bg-nexora-cyan/15 px-2.5 py-0.5 font-mono text-[11px] font-medium text-nexora-cyan">
+                      Direction transversale
+                    </span>
+                    <span className="font-mono text-xs text-nexora-muted">
+                      Département `{managementDept.slug}`
+                    </span>
+                  </div>
+                  <h3 className="text-lg font-semibold text-white">
+                    {awaAgent ? `${awaAgent.display_name} — ${awaAgent.role_title}` : managementDept.name}
+                  </h3>
+                  <p className="text-sm text-nexora-muted">{awaAgent?.mission ?? managementDept.mission}</p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link
+                    href={`/departments/${managementDept.id}`}
+                    className="rounded-xl border border-nexora-border bg-nexora-bg px-3 py-1.5 font-mono text-xs text-nexora-text transition hover:border-nexora-cyan"
+                  >
+                    Détails département
+                  </Link>
+                  {awaAgent ? (
+                    <Link
+                      href={`/agents/${awaAgent.id}`}
+                      className="rounded-xl border border-nexora-cyan/40 bg-nexora-cyan/10 px-3 py-1.5 font-mono text-xs text-nexora-cyan transition hover:bg-nexora-cyan/20"
+                    >
+                      Fiche Awa
+                    </Link>
+                  ) : null}
+                </div>
+              </div>
             </div>
-          ) : filteredLeads.length === 0 ? (
-            <div className="nexora-panel rounded-2xl p-6 text-sm text-nexora-muted">
-              Aucun agent trouvé pour ce filtre.
-            </div>
-          ) : (
-            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-              {filteredLeads.map((agent, index) => (
-                <motion.article
-                  key={agent.id}
+          ) : null}
+
+          {/* Niveau 3 : 4 Départements opérationnels + Responsables + 18 Spécialistes */}
+          <div className="grid gap-4 md:grid-cols-2">
+            {visibleOperationalDepts.map((dept, idx) => {
+              const deptLead = leads.find((a) => a.department_slug === dept.slug);
+              const deptSpecialists = specialists.filter((s) => s.department_slug === dept.slug);
+
+              return (
+                <motion.section
+                  key={dept.id}
                   initial={{ opacity: 0, y: 8 }}
                   animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.2, delay: index * 0.04 }}
+                  transition={{ duration: 0.2, delay: idx * 0.04 }}
                   className="nexora-panel flex flex-col justify-between rounded-2xl p-5"
+                  style={{ borderTopWidth: "3px", borderTopColor: dept.color_hex }}
                 >
-                  <div>
+                  <div className="space-y-4">
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <span
                           className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[11px]"
                           style={{
-                            borderColor: `${agent.department_color}66`,
-                            color: agent.department_color,
+                            borderColor: `${dept.color_hex}66`,
+                            color: dept.color_hex,
                           }}
                         >
                           <span
                             className="h-1.5 w-1.5 rounded-full"
-                            style={{ backgroundColor: agent.department_color }}
+                            style={{ backgroundColor: dept.color_hex }}
                           />
-                          {agent.department_name}
+                          Département opérationnel
                         </span>
-                        <h3 className="mt-2.5 text-lg font-semibold text-white">
-                          {agent.display_name}
-                        </h3>
-                        <p className="font-mono text-xs text-nexora-muted">{agent.role_title}</p>
+                        <h3 className="mt-2 text-lg font-semibold text-white">{dept.name}</h3>
+                        <p className="mt-1 text-xs text-nexora-muted">{dept.mission}</p>
                       </div>
 
-                      <span className="rounded-full border border-nexora-border bg-nexora-bg px-2.5 py-1 font-mono text-[11px] text-nexora-muted">
-                        {agent.is_executable ? "Actif" : "Configuré"}
-                      </span>
+                      <Link
+                        href={`/departments/${dept.id}`}
+                        className="shrink-0 rounded-xl border border-nexora-border bg-nexora-bg px-3 py-1.5 font-mono text-xs text-nexora-text transition hover:border-white/40"
+                      >
+                        Gérer
+                      </Link>
                     </div>
 
-                    <p className="mt-3 text-sm text-nexora-text/90">{agent.mission}</p>
-                  </div>
+                    {deptLead ? (
+                      <div className="rounded-xl border border-nexora-border bg-nexora-bg/70 p-3.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <p className="font-mono text-[11px] uppercase tracking-wider text-nexora-muted">
+                              Responsable Phase 1 · rattaché à Awa
+                            </p>
+                            <p className="mt-1 text-sm font-semibold text-white">
+                              {deptLead.display_name} — {deptLead.role_title}
+                            </p>
+                          </div>
+                          <span className="rounded-full border border-nexora-border px-2 py-0.5 font-mono text-[10px] text-nexora-cyan">
+                            {deptLead.status} · non exécutable
+                          </span>
+                        </div>
+                        <div className="mt-2.5 flex justify-end">
+                          <Link
+                            href={`/agents/${deptLead.id}`}
+                            className="font-mono text-xs text-nexora-cyan hover:underline"
+                          >
+                            Ouvrir la fiche de {deptLead.display_name} →
+                          </Link>
+                        </div>
+                      </div>
+                    ) : null}
 
-                  <div className="mt-4 border-t border-nexora-border/70 pt-3 font-mono text-[11px] text-nexora-muted">
-                    <span>
-                      Rattachement : {agent.reports_to_slug?.toUpperCase() ?? "CEO"} · Phase {agent.phase}
-                    </span>
+                    {showSpecialists ? (
+                      <div className="space-y-2">
+                        <p className="font-mono text-[11px] uppercase tracking-wider text-nexora-muted">
+                          Spécialistes Phase 2 ({deptSpecialists.length} · désactivés)
+                        </p>
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          {deptSpecialists.map((spec) => (
+                            <Link
+                              key={spec.id}
+                              href={`/agents/${spec.id}`}
+                              className="flex items-center justify-between rounded-xl border border-nexora-border/70 bg-nexora-bg/40 px-3 py-2 text-xs transition hover:border-nexora-border"
+                            >
+                              <span className="truncate text-nexora-text">{spec.display_name}</span>
+                              <span className="ml-2 shrink-0 rounded-full border border-nexora-border px-2 py-0.5 font-mono text-[10px] text-nexora-muted">
+                                {spec.status}
+                              </span>
+                            </Link>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
                   </div>
-                </motion.article>
-              ))}
+                </motion.section>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* États vides honnêtes pour les phases ultérieures */}
+        <section className="grid gap-4 md:grid-cols-2">
+          <div className="nexora-panel rounded-2xl p-5">
+            <div className="flex items-center justify-between">
+              <h2 className="font-mono text-xs uppercase tracking-wider text-nexora-muted">
+                Missions &amp; Workflows
+              </h2>
+              <span className="rounded-full border border-nexora-border px-2.5 py-0.5 font-mono text-[11px] text-nexora-muted">
+                Phase 3+
+              </span>
             </div>
-          )}
+            <p className="mt-3 text-sm text-nexora-muted">
+              Aucune mission enregistrée. Le moteur d&apos;exécution d&apos;Awa et la délégation seront construits en Phase 3.
+            </p>
+          </div>
+
+          <div className="nexora-panel rounded-2xl p-5">
+            <div className="flex items-center justify-between">
+              <h2 className="font-mono text-xs uppercase tracking-wider text-nexora-muted">
+                Gouvernance &amp; Journal d&apos;audit
+              </h2>
+              <ShieldCheck className="h-4 w-4 text-nexora-emerald" />
+            </div>
+            <p className="mt-3 text-sm text-nexora-muted">
+              Permissions RBAC actives côté serveur. Toutes les modifications d&apos;organisation et refus de gouvernance sont tracés dans{" "}
+              <Link href="/audit" className="text-nexora-cyan hover:underline">
+                le journal d&apos;audit
+              </Link>
+              .
+            </p>
+            <div className="mt-3 flex items-center gap-2 font-mono text-xs text-nexora-amber">
+              <ShieldAlert className="h-3.5 w-3.5" />
+              Moteur complet d&apos;approbations prévu en Phase 5.
+            </div>
+          </div>
         </section>
       </div>
     </AppShell>

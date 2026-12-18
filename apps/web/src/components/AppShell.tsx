@@ -3,17 +3,41 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
-import { LayoutDashboard, LogOut, UserCheck } from "lucide-react";
+import { Building2, FileSearch, LayoutDashboard, LogOut, Radio, UserCheck } from "lucide-react";
 
 import { BrandLogo } from "@/components/BrandLogo";
 import { apiRequest } from "@/lib/api-client";
+import type { SseConnectionState } from "@/lib/types";
 
 interface AppShellProps {
   children: ReactNode;
   userEmail?: string;
+  sseStatus?: SseConnectionState;
+  onReconnectSse?: () => void;
 }
 
-export function AppShell({ children, userEmail }: AppShellProps) {
+const SSE_BADGE_MAP: Record<
+  SseConnectionState,
+  { label: string; dotClass: string; borderClass: string }
+> = {
+  connected: {
+    label: "SSE Connecté",
+    dotClass: "bg-nexora-emerald",
+    borderClass: "border-nexora-emerald/40 text-nexora-emerald",
+  },
+  reconnecting: {
+    label: "SSE Reconnexion",
+    dotClass: "bg-nexora-amber animate-pulse",
+    borderClass: "border-nexora-amber/40 text-nexora-amber",
+  },
+  disconnected: {
+    label: "SSE Déconnecté",
+    dotClass: "bg-nexora-pink",
+    borderClass: "border-nexora-pink/40 text-nexora-pink",
+  },
+};
+
+export function AppShell({ children, userEmail, sseStatus, onReconnectSse }: AppShellProps) {
   const pathname = usePathname();
   const router = useRouter();
   const [loggingOut, setLoggingOut] = useState(false);
@@ -29,22 +53,29 @@ export function AppShell({ children, userEmail }: AppShellProps) {
   }
 
   const navItems = [
-    { href: "/dashboard", label: "Dashboard CEO", icon: LayoutDashboard },
+    { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+    { href: "/organization", label: "Organisation", icon: Building2 },
+    { href: "/audit", label: "Audit", icon: FileSearch },
     { href: "/profile", label: "Profil CEO", icon: UserCheck },
   ];
+
+  const badge = sseStatus ? SSE_BADGE_MAP[sseStatus] : null;
 
   return (
     <div className="min-h-screen flex flex-col">
       <header className="sticky top-0 z-20 border-b border-nexora-border bg-nexora-bg/85 backdrop-blur-md">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3 sm:px-6">
           <Link href="/dashboard" className="focus:outline-none">
-            <BrandLogo subtitle="Phase 1 · Fondations techniques" />
+            <BrandLogo subtitle="Phase 2 · Organisation, Gouvernance & SSE" />
           </Link>
 
           <nav className="flex flex-wrap items-center gap-2">
             {navItems.map((item) => {
               const Icon = item.icon;
-              const active = pathname === item.href;
+              const active =
+                pathname === item.href ||
+                (item.href === "/organization" &&
+                  (pathname.startsWith("/departments/") || pathname.startsWith("/agents/")));
               return (
                 <Link
                   key={item.href}
@@ -61,8 +92,25 @@ export function AppShell({ children, userEmail }: AppShellProps) {
               );
             })}
 
+            {badge ? (
+              <button
+                type="button"
+                onClick={sseStatus === "disconnected" ? onReconnectSse : undefined}
+                title={
+                  sseStatus === "disconnected"
+                    ? "Flux temps réel interrompu — cliquer pour reconnecter"
+                    : "État du flux Server-Sent Events"
+                }
+                className={`inline-flex items-center gap-1.5 rounded-full border bg-nexora-panel px-3 py-1.5 font-mono text-[11px] ${badge.borderClass}`}
+              >
+                <span className={`h-2 w-2 rounded-full ${badge.dotClass}`} />
+                <Radio className="h-3 w-3" />
+                {badge.label}
+              </button>
+            ) : null}
+
             {userEmail ? (
-              <span className="hidden rounded-full border border-nexora-border bg-nexora-panel px-3 py-1.5 font-mono text-[11px] text-nexora-muted md:inline-block">
+              <span className="hidden rounded-full border border-nexora-border bg-nexora-panel px-3 py-1.5 font-mono text-[11px] text-nexora-muted lg:inline-block">
                 {userEmail}
               </span>
             ) : null}

@@ -12,11 +12,21 @@ describe("Private route protection middleware", () => {
     expect(res.headers.get("location")).toBe("http://localhost:3200/login?next=%2Fdashboard");
   });
 
-  it("redirects unauthenticated /profile requests to /login", () => {
-    const req = new NextRequest("http://localhost:3200/profile");
-    const res = middleware(req);
-    expect(res.status).toBe(307);
-    expect(res.headers.get("location")).toBe("http://localhost:3200/login?next=%2Fprofile");
+  it("redirects unauthenticated /profile, /organization, /departments, /agents, and /audit requests to /login", () => {
+    for (const path of [
+      "/profile",
+      "/organization",
+      "/departments/123",
+      "/agents/456",
+      "/audit",
+    ]) {
+      const req = new NextRequest(`http://localhost:3200${path}`);
+      const res = middleware(req);
+      expect(res.status).toBe(307);
+      expect(res.headers.get("location")).toBe(
+        `http://localhost:3200/login?next=${encodeURIComponent(path)}`,
+      );
+    }
   });
 
   it("allows authenticated /dashboard requests", () => {
