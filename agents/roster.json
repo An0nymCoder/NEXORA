@@ -1,0 +1,90 @@
+{
+  "version": "1.0.0",
+  "source_of_truth": [
+    "Doc/NEXORA — Bureau des agents.html",
+    "Doc/NEXORA_Organisation_et_Fonctionnement.docx",
+    "DocTechnique/03_ORGANISATION_ET_AGENTS.md"
+  ],
+  "human_principal": {
+    "id": "ceo",
+    "role": "Founder & CEO",
+    "is_ai_agent": false
+  },
+  "phase_1_active_leads": [
+    {
+      "id": "awa",
+      "name": "Awa",
+      "role": "Secrétaire Générale · Chief of Staff IA",
+      "department": "management",
+      "phase": 1,
+      "enabled": true,
+      "executable": false,
+      "reports_to": "ceo",
+      "config_file": "agents/management/awa.yaml"
+    },
+    {
+      "id": "moussa",
+      "name": "Moussa",
+      "role": "CTO · Development Lead",
+      "department": "development",
+      "phase": 1,
+      "enabled": true,
+      "executable": false,
+      "reports_to": "awa",
+      "config_file": "agents/development/moussa.yaml"
+    },
+    {
+      "id": "fatou",
+      "name": "Fatou",
+      "role": "Head of Audiovisual Production",
+      "department": "audiovisual",
+      "phase": 1,
+      "enabled": true,
+      "executable": false,
+      "reports_to": "awa",
+      "config_file": "agents/audiovisual/fatou.yaml"
+    },
+    {
+      "id": "aminata",
+      "name": "Aminata",
+      "role": "Head of Social Media",
+      "department": "social-media",
+      "phase": 1,
+      "enabled": true,
+      "executable": false,
+      "reports_to": "awa",
+      "config_file": "agents/social-media/aminata.yaml"
+    },
+    {
+      "id": "cheikh",
+      "name": "Cheikh",
+      "role": "Head of Business Development",
+      "department": "opportunities",
+      "phase": 1,
+      "enabled": true,
+      "executable": false,
+      "reports_to": "awa",
+      "config_file": "agents/opportunities/cheikh.yaml"
+    }
+  ],
+  "phase_2_planned_specialists": [
+    {"id": "software-analyst", "name": "Software Analyst", "department": "development", "reports_to": "moussa", "phase": 2, "enabled": false, "executable": false},
+    {"id": "ui-ux-designer", "name": "UI/UX Designer", "department": "development", "reports_to": "moussa", "phase": 2, "enabled": false, "executable": false},
+    {"id": "software-developer", "name": "Software Developer", "department": "development", "reports_to": "moussa", "phase": 2, "enabled": false, "executable": false},
+    {"id": "qa-engineer", "name": "QA Engineer", "department": "development", "reports_to": "moussa", "phase": 2, "enabled": false, "executable": false},
+    {"id": "creative-director", "name": "Creative Director", "department": "audiovisual", "reports_to": "fatou", "phase": 2, "enabled": false, "executable": false},
+    {"id": "scriptwriter", "name": "Scriptwriter", "department": "audiovisual", "reports_to": "fatou", "phase": 2, "enabled": false, "executable": false},
+    {"id": "video-researcher", "name": "Video Researcher", "department": "audiovisual", "reports_to": "fatou", "phase": 2, "enabled": false, "executable": false},
+    {"id": "video-editor", "name": "Video Editor", "department": "audiovisual", "reports_to": "fatou", "phase": 2, "enabled": false, "executable": false},
+    {"id": "motion-designer", "name": "Motion Designer", "department": "audiovisual", "reports_to": "fatou", "phase": 2, "enabled": false, "executable": false},
+    {"id": "thumbnail-designer", "name": "Thumbnail & Graphic Designer", "department": "audiovisual", "reports_to": "fatou", "phase": 2, "enabled": false, "executable": false},
+    {"id": "social-strategist", "name": "Social Media Strategist", "department": "social-media", "reports_to": "aminata", "phase": 2, "enabled": false, "executable": false},
+    {"id": "community-manager", "name": "Community Manager", "department": "social-media", "reports_to": "aminata", "phase": 2, "enabled": false, "executable": false},
+    {"id": "copywriter", "name": "Content Strategist / Copywriter", "department": "social-media", "reports_to": "aminata", "phase": 2, "enabled": false, "executable": false},
+    {"id": "social-analyst", "name": "Social Media Analyst", "department": "social-media", "reports_to": "aminata", "phase": 2, "enabled": false, "executable": false},
+    {"id": "lead-researcher", "name": "Lead Researcher", "department": "opportunities", "reports_to": "cheikh", "phase": 2, "enabled": false, "executable": false},
+    {"id": "business-analyst", "name": "Business Analyst", "department": "opportunities", "reports_to": "cheikh", "phase": 2, "enabled": false, "executable": false},
+    {"id": "linkedin-manager", "name": "LinkedIn Manager", "department": "opportunities", "reports_to": "cheikh", "phase": 2, "enabled": false, "executable": false},
+    {"id": "outreach-specialist", "name": "Email & Outreach Specialist", "department": "opportunities", "reports_to": "cheikh", "phase": 2, "enabled": false, "executable": false}
+  ]
+}

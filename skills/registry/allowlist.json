@@ -1,0 +1,56 @@
+{
+  "version": "1.0.0",
+  "external_root": "/home/an0nymcoder/Documents/Skills",
+  "import_policy": {
+    "mode": "selective_quarantine",
+    "auto_copy_all": false,
+    "execute_skill_scripts": false,
+    "require_sha256_verification": true,
+    "allowed_source_manifests": [
+      "/home/an0nymcoder/Documents/Skills/.agents/skills.json"
+    ],
+    "forbidden_paths": [
+      "/home/an0nymcoder/Documents/Skills/.skill-hunter/**",
+      "**/*_ai/**"
+    ]
+  },
+  "allowed_external_groups": [
+    {
+      "external_path": "Skills/Developpement-Web",
+      "nexora_department": "development",
+      "expected_count": 15,
+      "compat_filter": "_agy"
+    },
+    {
+      "external_path": "Skills/Developpement-Mobile",
+      "nexora_department": "development",
+      "expected_count": 13,
+      "compat_filter": "_agy"
+    },
+    {
+      "external_path": "Skills/Motion-Design",
+      "nexora_department": "audiovisual",
+      "expected_count": 12,
+      "compat_filter": "_agy"
+    },
+    {
+      "external_path": "Skills/Montage-Video",
+      "nexora_department": "audiovisual",
+      "expected_count": 12,
+      "compat_filter": "_agy"
+    },
+    {
+      "external_path": "Skills/Design-Logo",
+      "nexora_department": "audiovisual",
+      "expected_count": 11,
+      "compat_filter": "_agy",
+      "excluded": ["LogoDesign_ConceptionLogo_ai"]
+    },
+    {
+      "external_path": ".agents/skills-transverses",
+      "nexora_department": "transverse",
+      "expected_count": 14,
+      "compat_filter": "_agy"
+    }
+  ]
+}

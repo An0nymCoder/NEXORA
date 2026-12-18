@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NEXORA Skill Registry Metadata Schema",
+  "type": "object",
+  "required": [
+    "id",
+    "name",
+    "version",
+    "domain",
+    "description",
+    "entrypoint",
+    "files",
+    "dependencies",
+    "required_tools",
+    "permissions",
+    "risk_level",
+    "source",
+    "checksum",
+    "status"
+  ],
+  "properties": {
+    "id": { "type": "string", "pattern": "^[a-z0-9._-]+$" },
+    "name": { "type": "string", "minLength": 1 },
+    "version": { "type": "string", "minLength": 1 },
+    "domain": {
+      "type": "string",
+      "enum": ["management", "development", "audiovisual", "social-media", "opportunities", "transverse"]
+    },
+    "description": { "type": "string", "minLength": 1 },
+    "entrypoint": { "type": "string", "minLength": 1 },
+    "files": { "type": "array", "items": { "type": "string" } },
+    "dependencies": { "type": "array", "items": { "type": "string" } },
+    "required_tools": { "type": "array", "items": { "type": "string" } },
+    "permissions": { "type": "array", "items": { "type": "string" } },
+    "risk_level": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+    "source": {
+      "type": "object",
+      "required": ["origin", "path", "license"],
+      "properties": {
+        "origin": { "type": "string" },
+        "path": { "type": "string" },
+        "license": { "type": "string" }
+      }
+    },
+    "checksum": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+    "status": { "type": "string", "enum": ["quarantined", "active", "deprecated", "disabled"] }
+  }
+}

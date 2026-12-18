@@ -1,0 +1,431 @@
+NEXORA — Phase 1 : Conception de l'architecture technique
+
+On passe officiellement à la conception de NEXORA.
+
+Je vais aborder ce projet comme la construction d'un véritable produit logiciel : architecture évolutive, système multi-agents, gestion des compétences, sécurité, interface web et infrastructure hybride.
+
+Notre principe directeur : l'intelligence artificielle doit effectuer le travail opérationnel. Toi, tu diriges l'entreprise.
+
+Nous allons éviter de construire une simple interface avec des robots qui discutent. Chaque agent devra avoir une identité professionnelle, des responsabilités, des outils, des compétences et un environnement d'exécution.
+1. Vision technique de NEXORA
+
+Je propose de diviser le système en six grandes couches.
+Couche	Composant	Responsabilité
+1	NEXORA Web	Interface CEO et siège virtuel
+2	NEXORA Core	Gestion de l'entreprise et orchestration
+3	Agent Engine	Exécution et collaboration des agents
+4	Skill Manager	Découverte et chargement des skills
+5	AI Gateway	Connexion aux modèles IA
+6	Infrastructure	Base de données, fichiers et exécution
+
+Voici leur fonctionnement :
+                    FOUNDER & CEO
+                          |
+                          v
+                 +------------------+
+                 |    NEXORA WEB    |
+                 |                  |
+                 | CEO Dashboard    |
+                 | Virtual Office   |
+                 | Agent Workspace |
+                 | Projects         |
+                 +------------------+
+                          |
+                     API / WebSocket
+                          |
+                          v
+                 +------------------+
+                 |    NEXORA CORE   |
+                 |                  |
+                 | Organization     |
+                 | Task Management  |
+                 | Project Manager  |
+                 | Governance       |
+                 | Notifications    |
+                 +------------------+
+                          |
+                          v
+                 +------------------+
+                 |   AGENT ENGINE   |
+                 |                  |
+                 | Agent Runtime    |
+                 | Delegation       |
+                 | Collaboration    |
+                 | Memory           |
+                 +------------------+
+                          |
+              +-----------+-----------+
+              |           |           |
+              v           v           v
+          SKILL        AI GATEWAY   TOOL ENGINE
+          MANAGER          |           |
+              |            |           |
+              v            v           v
+          SKILLS        MODELS       TOOLS
+              |            |           |
+              +------------+-----------+
+                           |
+                           v
+                    DELIVERABLES
+2. Organisation des agents
+
+Nous allons respecter la hiérarchie de ton entreprise.
+
+L'organisation sera constituée de cinq fonctions principales :
+
+    Founder & CEO : toi.
+    Secrétariat général : Awa.
+    Development.
+    Audiovisual.
+    Social Media.
+    Opportunities.
+
+Les quatre derniers sont les départements opérationnels.
+Phase 1 : les cinq premiers agents
+Agent	Fonction	Responsabilité
+Toi	Founder & CEO	Direction et validation
+Awa	Secrétaire Générale	Coordination générale
+Moussa	Development Lead	Supervision technique
+Fatou	Head of Audiovisual	Supervision audiovisuelle
+Responsable Social Media	Head of Social Media	Communication
+Responsable Opportunities	Head of Business Development	Développement commercial
+
+Petite précision : cela représente six personnes si l'on compte le CEO, et cinq agents IA.
+
+Les autres agents seront intégrés progressivement en phase 2.
+3. Stack technologique recommandé
+
+Je recommande une architecture composée de technologies spécialisées plutôt que de chercher à tout faire avec un seul framework.
+Composant	Technologie	Pourquoi
+Frontend	Next.js + React + TypeScript	Application web moderne
+Interface 3D	Three.js + React Three Fiber	Siège virtuel immersif
+Animations	Framer Motion	Interactions fluides
+Backend	Python + FastAPI	Orchestration IA et API
+Base de données	PostgreSQL	Données de l'entreprise
+Recherche sémantique	pgvector	Recherche intelligente dans les skills
+Cache et files de tâches	Redis	Communication et tâches asynchrones
+Workflows	Temporal	Missions longues et coordination fiable
+Stockage	S3 compatible	Documents et livrables
+Temps réel	WebSocket	Statuts et activités en direct
+Conteneurisation	Docker	Déploiement reproductible
+Pourquoi Python pour le backend ?
+
+Les agents IA, l'analyse des skills, le traitement des documents et l'automatisation seront des éléments centraux.
+
+Python dispose d'un écosystème particulièrement adapté à ces besoins.
+
+Next.js s'occupera de l'expérience utilisateur, tandis que FastAPI gérera les opérations métier et l'intelligence artificielle.
+Pourquoi Temporal ?
+
+Une mission audiovisuelle peut durer plusieurs heures et impliquer plusieurs agents.
+
+Nous avons besoin d'un système capable de :
+
+    Suspendre une mission.
+    Attendre ton approbation.
+    Reprendre automatiquement.
+    Réessayer après une erreur.
+    Conserver l'historique des étapes.
+    Éviter de recommencer inutilement un travail déjà terminé.
+
+Temporal est particulièrement adapté à ces workflows durables.
+
+Documentation : Temporal
+4. Architecture du système multi-agents
+
+C'est le cœur de NEXORA.
+
+Je recommande de ne pas donner directement à chaque agent la possibilité de contacter tous les autres agents sans contrôle.
+
+Nous allons construire un système de délégation hiérarchique.
+Exemple concret
+
+Tu demandes :
+
+« Crée une vidéo publicitaire pour présenter NEXORA. »
+
+Le processus sera :
+
+Étape 1 — Réception
+
+Awa reçoit ta demande.
+
+Étape 2 — Analyse
+
+Elle identifie :
+
+    L'objectif.
+    Le public cible.
+    Le format.
+    Les livrables attendus.
+    Les contraintes.
+    Le délai.
+
+Étape 3 — Proposition
+
+Awa prépare un plan de réalisation et te le soumet si une validation est nécessaire.
+
+Étape 4 — Délégation
+
+Après autorisation, elle transmet la mission à Fatou.
+
+Étape 5 — Organisation
+
+Fatou répartit le travail :
+Agent	Mission
+Creative Director	Définir le concept
+Scriptwriter	Écrire le scénario
+Video Researcher	Rechercher les références
+Video Editor	Préparer le montage
+Motion Designer	Réaliser les animations
+Thumbnail Designer	Concevoir la miniature
+
+Étape 6 — Production
+
+Les agents travaillent avec leurs skills et leurs outils respectifs.
+
+Étape 7 — Contrôle qualité
+
+Fatou vérifie les livrables et demande des corrections si nécessaire.
+
+Étape 8 — Rapport
+
+Awa récupère le résultat et prépare un rapport pour toi.
+
+Étape 9 — Validation finale
+
+Tu consultes le résultat, demandes des modifications ou approuves le travail.
+
+Ce processus doit être configurable selon le type de mission.
+5. Architecture du Skill Manager
+
+C'est ici que nous allons exploiter tes 64 skills.
+
+Je propose quatre composants.
+Composant	Fonction
+Skill Registry	Catalogue central des compétences
+Skill Discovery	Recherche des compétences pertinentes
+Skill Evaluator	Évaluation de leur pertinence
+Skill Runtime	Chargement et utilisation des compétences
+Fonctionnement
+
+Prenons l'exemple d'un agent Developer.
+
+Il reçoit une mission de développement d'une application mobile.
+
+Le Skill Manager :
+
+    Analyse la mission.
+    Consulte les compétences disponibles.
+    Identifie les skills de développement mobile.
+    Analyse les instructions et dépendances.
+    Classe les compétences selon leur pertinence.
+    Présente les compétences retenues à l'agent.
+    Charge les instructions nécessaires.
+    Autorise l'utilisation des outils correspondants.
+
+Une amélioration importante
+
+Je recommande d'intégrer un système de notation.
+
+Par exemple :
+Critère	Pondération
+Pertinence par rapport à la mission	40 %
+Correspondance technique	25 %
+Compatibilité avec l'agent	15 %
+Disponibilité des dépendances	10 %
+Fiabilité du skill	10 %
+
+Ces pondérations seront configurables.
+
+Un skill ne sera pas sélectionné uniquement parce que son nom contient le mot recherché.
+Gestion de tes skills Antigravity
+
+Je propose trois modes :
+
+    Importation : NEXORA importe les skills depuis ton archive.
+    Synchronisation : NEXORA détecte les modifications dans ton environnement local.
+    Utilisation : les agents chargent les instructions et utilisent les ressources autorisées.
+
+Les skills seront conservés dans leur structure d'origine autant que possible.
+
+Les scripts ne seront jamais exécutés automatiquement sans contrôle de sécurité.
+6. Architecture de sécurité et de gouvernance
+
+Je veux éviter qu'un agent puisse effectuer n'importe quelle action simplement parce qu'un modèle IA le lui demande.
+
+Nous allons donc définir trois niveaux de permissions.
+Niveau	Actions	Autorisation
+Niveau 1	Recherche, analyse, rédaction, préparation	Automatique
+Niveau 2	Modification de fichiers, lancement de traitements, délégation	Selon les permissions de l'agent
+Niveau 3	Dépenses, publication externe, suppression importante, engagements commerciaux	Validation humaine
+
+Chaque action devra être enregistrée.
+
+Nous aurons notamment :
+
+    Un historique des missions.
+    Un journal des actions.
+    Un historique des validations.
+    Un registre des erreurs.
+    Un historique des skills utilisés.
+    Un suivi des coûts des modèles IA.
+
+Les agents ne devront jamais avoir accès aux clés API d'autres services directement depuis leurs instructions.
+7. Architecture du projet
+
+Voici la structure que je propose pour le dépôt principal :
+NEXORA/
+│
+├── apps/
+│   ├── web/
+│   │   ├── dashboard/
+│   │   ├── virtual-office/
+│   │   ├── agents/
+│   │   ├── departments/
+│   │   ├── projects/
+│   │   ├── tasks/
+│   │   ├── reports/
+│   │   └── settings/
+│   │
+│   └── api/
+│       ├── auth/
+│       ├── organization/
+│       ├── agents/
+│       ├── departments/
+│       ├── projects/
+│       ├── tasks/
+│       ├── governance/
+│       ├── reports/
+│       └── notifications/
+│
+├── core/
+│   ├── agent-engine/
+│   ├── orchestration/
+│   ├── delegation/
+│   ├── collaboration/
+│   ├── skill-manager/
+│   ├── ai-gateway/
+│   ├── tool-engine/
+│   └── memory/
+│
+├── infrastructure/
+│   ├── database/
+│   ├── redis/
+│   ├── temporal/
+│   ├── storage/
+│   └── docker/
+│
+├── skills/
+│   ├── registry/
+│   ├── development/
+│   ├── audiovisual/
+│   ├── social-media/
+│   └── opportunities/
+│
+├── agents/
+│   ├── management/
+│   ├── development/
+│   ├── audiovisual/
+│   ├── social-media/
+│   └── opportunities/
+│
+├── workers/
+│   ├── local-runtime/
+│   ├── execution/
+│   └── media-processing/
+│
+├── docs/
+│   ├── architecture/
+│   ├── specifications/
+│   ├── governance/
+│   └── api/
+│
+├── tests/
+│
+├── docker-compose.yml
+└── README.md
+
+Cette structure est une proposition initiale. Nous pourrons ajuster les frontières entre modules pendant la conception détaillée.
+8. Plan de développement
+
+Je recommande de construire NEXORA en sept grandes phases.
+Phase	Objectif	Résultat
+1	Infrastructure et architecture	Base technique fonctionnelle
+2	Organisation et gouvernance	Entreprise et agents configurés
+3	Agent Engine et AI Gateway	Agents réellement opérationnels
+4	Skill Manager	Exploitation des 64 skills
+5	Collaboration et automatisation	Délégation entre agents
+6	Interface web et bureau 3D	Siège social virtuel
+7	Tests et déploiement	NEXORA accessible sur Internet
+
+Attention : nous ne devons pas attendre la fin de la phase 5 pour développer toute l'interface. Nous construirons une première interface fonctionnelle dès le début, puis nous l'enrichirons progressivement.
+9. Les premiers livrables techniques
+
+Avant de commencer à coder les fonctionnalités, je veux produire ces documents :
+Document	Contenu
+ARCHITECTURE.md	Architecture générale
+DATABASE.md	Modèle de données
+AGENT_SYSTEM.md	Fonctionnement des agents
+GOVERNANCE.md	Hiérarchie et permissions
+SKILL_MANAGER.md	Gestion des skills
+AI_GATEWAY.md	Connexion aux modèles
+WORKFLOWS.md	Délégation et collaboration
+UI_UX.md	Architecture des interfaces
+DEPLOYMENT.md	Infrastructure et hébergement
+ROADMAP.md	Phases de développement
+
+Ces documents serviront de référence à tous les agents de développement qui travailleront sur NEXORA.
+10. Trois dernières décisions techniques
+
+Avant de figer l'architecture, j'ai besoin de trois précisions.
+
+1. Quels fournisseurs d'IA souhaites-tu utiliser ?
+
+Je propose :
+
+    Claude (Anthropic).
+    OpenAI.
+    Gemini (Google).
+    Possibilité d'ajouter d'autres fournisseurs ultérieurement.
+
+Souhaites-tu ces trois fournisseurs ?
+
+2. Concernant l'environnement local :
+
+Ton ordinateur Ubuntu doit-il pouvoir exécuter des tâches lourdes, notamment :
+
+    FFmpeg.
+    After Effects via une machine compatible si nécessaire.
+    Blender.
+    Scripts Python.
+    Automatisations de développement.
+
+Je recommande de prévoir un Local Runtime connecté de manière sécurisée au serveur central.
+
+3. Concernant les utilisateurs :
+
+NEXORA sera-t-il :
+
+    A. Exclusivement réservé à toi.
+    B. Accessible à toi et à quelques collaborateurs humains avec des comptes et permissions distincts.
+
+Je recommande B, même si nous commençons avec ton compte CEO.
+Ma vision pour le premier objectif
+
+Je veux que notre première version de NEXORA permette déjà de réaliser ce scénario :
+
+    Tu ouvres NEXORA depuis ton navigateur.
+    Tu arrives dans ton bureau de CEO.
+    Tu cliques sur Awa.
+    Tu lui confies un objectif.
+    Elle analyse et organise le travail.
+    Elle délègue aux responsables.
+    Les agents sélectionnent leurs skills.
+    Les agents exécutent leurs missions.
+    Tu visualises leur activité depuis le siège virtuel.
+    Tu récupères les livrables et valides le résultat.
+
+C'est ce scénario qui guidera toutes nos décisions techniques.
+
+Nous construirons d'abord un système fiable, puis nous lui donnerons toute l'expérience visuelle immersive que tu souhaites.

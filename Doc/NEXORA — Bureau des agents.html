@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>NEXORA — Bureau des agents</title>
+<meta name="claude:search" content="Vue isométrique interactive du bureau de NEXORA, une startup pilotée par des agents IA. On y voit les quatre départements (Development, Audiovisuel, Social Media, Opportunities) et la Secrétaire Générale au centre. Cliquer sur un agent ouvre un panneau de discussion. Style dashboard sombre néon, proche d’un jeu de gestion.">
+<style>
+:root{color-scheme:dark;--bg:#0a0b14;--pnl:#141527;--tx:#e8e9f5;--mu:#8a8fb0;--ln:#2a2c4a;--ok:#34d399;--gold:#f5c26b;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at 50% 30%,#14162e,var(--bg) 70%);color:var(--tx);font:14px ui-monospace,"JetBrains Mono",Menlo,Consolas,monospace;min-height:100vh}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;padding:12px 16px}
+.logo{font-weight:700;letter-spacing:.2em}.logo small{color:var(--mu);font-weight:400;letter-spacing:.05em;margin-left:8px}
+.pill{border:1px solid var(--ln);background:var(--pnl);border-radius:999px;padding:6px 12px;color:var(--mu);font:inherit;font-size:12px}
+button.pill{cursor:pointer}button.pill.on{color:var(--tx);border-color:#6d6fb8;background:#1d1f3d}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ok);margin-right:6px}
+.leg{display:flex;flex-wrap:wrap;gap:8px;padding:0 16px}
+.leg span{font-size:11px;color:var(--mu)}.leg i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
+svg#sc{display:block;width:100%;max-width:1000px;margin:0 auto}
+.ag{cursor:pointer}.ag .rb{transition:filter .15s}.ag:hover .rb{filter:brightness(1.35)}
+.bar{max-width:760px;margin:0 auto 16px;padding:14px 18px;background:var(--pnl);border:1px solid var(--ln);border-radius:14px}
+.bar b{color:#4fd1ff;letter-spacing:.15em;font-size:11px}.bar p{margin:6px 0 0;font-size:16px}
+#pn{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:#05060dd9;backdrop-filter:blur(6px);z-index:9;padding:16px}
+#pn.on{display:flex}
+.card{width:min(680px,100%);max-height:100%;overflow:auto;text-align:center;padding:12px}
+.card h2{margin:6px 0 2px;font-size:32px}.card .r{color:var(--mu);font-size:12px;letter-spacing:.1em}
+.card .g{color:var(--gold);margin:12px 0;font-size:16px}
+#ms{background:var(--pnl);border:1px solid var(--ln);border-radius:16px;padding:16px;text-align:left;white-space:pre-wrap;line-height:1.5;max-height:34vh;overflow:auto}
+#ms .u{color:var(--gold)}
+.row{display:flex;gap:8px;margin-top:10px}
+.row input{flex:1;min-width:0;background:#0d0e1f;border:1px solid #3b6fd6;border-radius:10px;color:var(--tx);padding:10px;font:inherit}
+.row button{font:inherit;border-radius:10px;border:1px solid var(--ln);background:var(--pnl);color:var(--tx);padding:10px 12px;cursor:pointer}
+.row .ap{border-color:#8a6a2c;color:var(--gold);opacity:.55;cursor:not-allowed}
+.x{position:absolute;top:calc(14px + env(safe-area-inset-top,0px));right:16px}
+.note{color:var(--mu);font-size:11px;margin-top:8px}
+.ag.sp .lb{opacity:0;transition:opacity .15s;pointer-events:none}.ag.sp:hover .lb{opacity:1}
+@keyframes bob{50%{translate:0 -3px}}.ag .rb{animation:bob 3.4s ease-in-out infinite}.ag:nth-child(3n) .rb{animation-delay:-1.1s}.ag:nth-child(3n+1) .rb{animation-delay:-2.2s}
+@media (prefers-reduced-motion:reduce){.ag .rb{animation:none}}
+.kp{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;max-width:760px;margin:0 auto 12px;padding:0 16px}
+.kp div{background:linear-gradient(160deg,#181a34,#101126);border:1px solid var(--ln);border-radius:14px;padding:12px 14px}
+.kp span{display:block;color:var(--mu);font-size:11px;letter-spacing:.08em;text-transform:uppercase}
+.kp b{display:block;font-size:22px;margin-top:4px}
+.logo{background:linear-gradient(90deg,#8b7cf6,#4fd1ff,#ff5fa2);-webkit-background-clip:text;background-clip:text;color:transparent;font-size:18px}
+header{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:#0a0b14cc;backdrop-filter:blur(10px);border-bottom:1px solid var(--ln)}
+</style></head><body>
+<header>
+ <div class="logo">NEXORA<small>Bureau des agents · propulsé par Antigravity</small></div>
+ <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+  <button class="pill" id="p1">Phase 1 · 5 agents</button>
+  <button class="pill on" id="p2">Phase 2 · 23 agents</button>
+  <span class="pill">⚙ Propulsé par Antigravity</span>
+  <span class="pill">Démo · données d’exemple <span class="dot" style="margin-left:8px"></span><span id="cnt">23</span> agents en ligne · <span id="clk"></span></span>
+ </div>
+</header>
+<div class="leg" id="leg"></div>
+<svg id="sc" viewBox="0 0 1000 640" role="img" aria-label="Bureau isométrique de NEXORA"></svg>
+<div class="kp"><div><span>Agents en ligne</span><b id="c2">23</b></div><div><span>Projets actifs</span><b>0</b></div><div><span>Décisions à valider</span><b>0</b></div><div><span>Prochain bilan</span><b>Vendredi</b></div></div><div class="bar"><b>● SEC. GÉNÉRALE</b><p>0 décision(s) à valider, 0 projet(s) actif(s). Prêt pour le point du jour, CEO.</p></div>
+<div id="pn"><button class="pill x" id="cl">✕</button><div class="card" id="cd"></div></div>
+<script>
+const W=34,H=17,CX=500,CY=100,P=(x,y)=>[CX+(x-y)*W,CY+(x+y)*H],pt=a=>a.map(p=>p.join(',')).join(' ');
+const S4=[[1,4],[4,1],[3.2,5.4],[5.4,3.2]],S6=[[.8,3.2],[3.2,.8],[1.2,5],[5,1.2],[3.4,5],[5,3.4]];
+const D=[
+{k:'Development',c:'#8b7cf6',o:[0,8],L:['Moussa','CTO','CTO · Development Lead','Cadre chaque projet web ou mobile : architecture, découpage en lots, revues, tests et livraison.'],S:[['Analyst','Software Analyst','Recueille les besoins, rédige spécifications, user stories et critères d’acceptation.'],['UI/UX','UI/UX Designer','Conçoit parcours, maquettes, prototypes et design systems.'],['Developer','Software Developer','Développe frontend, backend, API et intégrations.'],['QA','QA Engineer','Exécute les tests fonctionnels, API et de régression avant toute livraison.']]},
+{k:'Audiovisuel',c:'#ff5fa2',o:[8,0],L:['Fatou','Head of Audiovisual','Head of Audiovisual Production','Définit le plan de production, répartit les tâches et contrôle la qualité avant livraison.'],S:[['Creative Dir.','Creative Director','Concept, direction artistique, storytelling et identité visuelle.'],['Scriptwriter','Scriptwriter','Scripts, hooks, narrations et structure des vidéos.'],['Researcher','Video Researcher','Recherche documentaire, références et vérification des infos.'],['Editor','Video Editor','Montage, rythme, sound design, sous-titrage et étalonnage.'],['Motion','Motion Designer','Animations, effets visuels et typographies animées.'],['Thumbnail','Thumbnail & Graphic Designer','Miniatures, couvertures et visuels publicitaires.']]},
+{k:'Social Media',c:'#ffb347',o:[0,0],L:['Aminata','Head of Social','Head of Social Media','Pilote la stratégie de présence, le calendrier éditorial et la cohérence de marque.'],S:[['Strategist','Social Media Strategist','Objectifs, audiences, piliers de contenu et calendrier.'],['Community','Community Manager','Interactions, commentaires, messages et animation de communauté.'],['Copywriter','Content Strategist / Copywriter','Accroches, légendes, appels à l’action et textes de publication.'],['Analyst','Social Media Analyst','Portée, engagement, croissance et recommandations.']]},
+{k:'Opportunities',c:'#3ddc97',o:[8,8],L:['Cheikh','Head of BizDev','Head of Business Development','Organise la prospection, qualifie les prospects et suit le pipeline commercial.'],S:[['Lead Research','Lead Researcher','Identifie entreprises, décideurs et contacts potentiels.'],['Biz Analyst','Business Analyst','Analyse besoins probables, adéquation à l’offre et potentiel.'],['LinkedIn','LinkedIn Manager','Optimise le profil du fondateur, prépare publications et réseau.'],['Outreach','Email & Outreach Specialist','Prépare e-mails de contact, relances et suivis (envoi sous validation).']]}];
+const A=[];
+D.forEach((d,di)=>{const[ox,oy]=d.o;A.push({n:d.L[0],sh:d.L[0]+' — '+d.L[1],role:d.L[2],m:d.L[3],c:d.c,x:ox+2,y:oy+2,lead:1,d:di,ph:1});
+ (d.S.length>4?S6:S4).forEach((s,i)=>{const q=(d.S.length>4?S6:S4)[i];A.push({n:s[1],sh:s[0],role:s[1]+' · '+d.k,m:s[2],c:d.c,x:ox+q[0],y:oy+q[1],d:di,ph:2,desk:1})})});
+A.push({n:'Awa',sh:'Awa — Secrétaire Générale',role:'Secrétaire Générale · Chief of Staff IA',m:'Coordonne les quatre départements, consolide les bilans et prépare vos décisions.',c:'#4fd1ff',x:7,y:7,sg:1,desk:1,ph:1});
+const rb=(c,s,beam)=>`<g class="rb" transform="scale(${s})">${beam?`<polygon points="-7,0 7,0 16,34 -16,34" fill="${c}" opacity=".18"/><ellipse cy="34" rx="16" ry="5" fill="none" stroke="${c}" stroke-width="2"/>`:'<ellipse cy="2" rx="12" ry="4" fill="#000" opacity=".4"/>'}<line y1="-36" y2="-42" stroke="${c}" stroke-width="2"/><circle cy="-43" r="3" fill="${c}"/><circle cx="-12" cy="-27" r="4" fill="${c}"/><circle cx="12" cy="-27" r="4" fill="${c}"/><rect x="-11" y="-36" width="22" height="18" rx="7" fill="${c}"/><rect x="-8" y="-33" width="16" height="12" rx="4" fill="#15152a"/><circle cx="-3.5" cy="-28" r="2.2" fill="#fff"/><circle cx="3.5" cy="-28" r="2.2" fill="#fff"/><rect x="-4" y="-24" width="8" height="1.5" rx=".7" fill="${c}"/><rect x="-7" y="-17" width="14" height="14" rx="4" fill="${c}"/></g>`;
+const sc=document.getElementById('sc');let h='';
+let gr='';for(let i=1;i<14;i++){const a=P(i,0),b=P(i,14),c=P(0,i),d=P(14,i);gr+=`<path d="M${a} L${b} M${c} L${d}" stroke="#fff" stroke-opacity=".035"/>`}
+const wl=f=>{const a=f(0),b=f(14);let s=`<polygon points="${a[0]},${a[1]} ${b[0]},${b[1]} ${b[0]},${b[1]-84} ${a[0]},${a[1]-84}" fill="#10112a" stroke="#23254a"/>`;for(let i=.4;i<13;i+=2.2){const p=f(i),q=f(i+1.5);s+=`<polygon points="${p[0]},${p[1]-26} ${q[0]},${q[1]-26} ${q[0]},${q[1]-72} ${p[0]},${p[1]-72}" fill="url(#wg)" opacity=".85"/>`}return s};
+const pl=(x,y)=>{const[X,Y]=P(x,y);return `<g transform="translate(${X},${Y})"><ellipse cy="2" rx="9" ry="3" fill="#000" opacity=".35"/><path d="M0 -6C-14 -18 -12 -34 -6 -30 -3 -22 -1 -14 0 -6M0 -6C14 -18 12 -34 6 -30 3 -22 1 -14 0 -6M0 -6C-2 -20 2 -32 0 -40 4 -30 3 -18 0 -6" fill="#1f9d57"/><path d="M-6 -6h12l-2 8h-8z" fill="#e8e6f2"/></g>`};
+h+=`<defs><linearGradient id="wg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffb066"/><stop offset="1" stop-color="#b8531f"/></linearGradient></defs>`+wl(t=>P(t,0))+wl(t=>P(0,t));
+h+=`<polygon points="${pt([P(0,0),P(14,0),P(14,14),P(0,14)])}" fill="#0e0f1f" stroke="#1f2140"/>`+gr;
+D.forEach(d=>{const[a,b]=d.o;h+=`<polygon points="${pt([P(a,b),P(a+6,b),P(a+6,b+6),P(a,b+6)])}" fill="${d.c}" fill-opacity=".09" stroke="${d.c}" stroke-width="2" style="filter:drop-shadow(0 0 6px ${d.c})"/><text transform="translate(${P(a+.4,b+5.8)}) matrix(.894 .447 0 1 0 0)" font-size="11" font-weight="700" letter-spacing="3" fill="${d.c}" opacity=".6">[0${D.indexOf(d)+1}] ${d.k.toUpperCase()}</text>`});
+h+=`<polygon points="${pt([P(6,6),P(8,6),P(8,8),P(6,8)])}" fill="#4fd1ff" fill-opacity=".14" stroke="#4fd1ff" stroke-width="1.5" style="filter:drop-shadow(0 0 6px #4fd1ff)"/>`+[[7,.9],[.9,7],[13.1,7],[7,13.1]].map(p=>pl(p[0],p[1])).join('');
+A.map((a,i)=>({a,i})).sort((p,q)=>(p.a.x+p.a.y)-(q.a.x+q.a.y)).forEach(({a,i})=>{
+ const[X,Y]=P(a.x,a.y),s=a.lead?1.4:a.sg?1.2:1,w=a.sh.length*5.7+22,ly=-(46*s+14);
+ let g=`<g class="ag${a.desk&&!a.sg?' sp':''}" data-i="${i}" data-ph="${a.ph}" transform="translate(${X},${Y})">`+rb(a.c,s,a.lead);
+ if(a.desk){g+=`<g transform="translate(0,17)"><polygon points="-37,6 0,24.7 37,6 37,0 0,-18.7 -37,0" fill="#1a1b30"/><polygon points="0,-18.7 37,0 0,18.7 -37,0" fill="#2b2d4a"/><polygon points="8,2 22,-5 22,-15 8,-8" fill="${a.c}" opacity=".75"/></g>`}
+ g+=`<g class="lb" transform="translate(0,${ly})"><rect x="${-w/2}" y="-8" width="${w}" height="16" rx="8" fill="#12132a" stroke="#2a2c4a"/><circle cx="${-w/2+9}" r="3" fill="${a.c}"/><text x="${-w/2+16}" y="3.5" font-size="10" fill="#dcdcf0">${a.sh}</text></g></g>`;h+=g});
+sc.innerHTML=h;
+document.getElementById('leg').innerHTML=D.map(d=>`<span><i style="background:${d.c}"></i>${d.k}</span>`).join('')+'<span><i style="background:#4fd1ff"></i>Secrétariat Général</span>';
+const q=s=>document.querySelector(s);
+function phase(p){document.querySelectorAll('.ag').forEach(e=>e.style.display=(+e.dataset.ph<=p)?'':'none');q('#c2').textContent=q('#cnt').textContent=A.filter(a=>a.ph<=p).length;q('#p1').classList.toggle('on',p==1);q('#p2').classList.toggle('on',p==2)}
+q('#p1').onclick=()=>phase(1);q('#p2').onclick=()=>phase(2);
+function clk(){q('#clk').textContent=new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})}clk();setInterval(clk,30000);
+sc.addEventListener('click',e=>{const g=e.target.closest('.ag');if(!g)return;const a=A[+g.dataset.i];
+ q('#cd').innerHTML=`<svg viewBox="-40 -90 80 150" width="130" height="190">${rb(a.c,1.6,1)}</svg><h2>${a.n}</h2><div class="r">${a.role.toUpperCase()}</div><div class="g">PDG · « Bonjour ${a.n.split(' ')[0]} »</div><div id="ms">Bonjour PDG !\n\nJe suis ${a.n}, ${a.role}. Je suis en mode Discussion (aucun fichier modifié, aucune commande lancée).\n\nMa mission : ${a.m}</div><div class="row"><input id="in" placeholder="Écris à ${a.n.split(' ')[0]}… (Entrée pour envoyer)"><button id="sd">Envoyer</button><button class="ap" disabled title="Maquette">Approuver &amp; exécuter</button></div><div class="note">Maquette : à terme, chaque agent répond via Antigravity (règles AGENTS.md). Réponses simulées ici.</div>`;
+ q('#pn').classList.add('on');const send=()=>{const i=q('#in'),t=i.value.trim();if(!t)return;q('#ms').innerHTML+=`\n\n<span class="u">PDG :</span> ${t.replace(/</g,'&lt;')}\n\n${a.n.split(' ')[0]} : Bien reçu. Je prépare un plan et je vous soumets toute décision importante avant exécution.`;i.value='';q('#ms').scrollTop=1e5};
+ q('#sd').onclick=send;q('#in').onkeydown=ev=>{if(ev.key==='Enter')send()}});
+q('#cl').onclick=()=>q('#pn').classList.remove('on');
+addEventListener('keydown',e=>{if(e.key==='Escape')q('#pn').classList.remove('on')});
+</script></body></html>
