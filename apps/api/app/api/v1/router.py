@@ -4,9 +4,11 @@ from app.api.v1.endpoints import (
     agents,
     audit,
     auth,
+    conversations,
     departments,
     events,
     health,
+    missions,
     organization,
 )
 
@@ -18,3 +20,5 @@ api_v1_router.include_router(departments.router)
 api_v1_router.include_router(agents.router)
 api_v1_router.include_router(audit.router)
 api_v1_router.include_router(events.router)
+api_v1_router.include_router(conversations.router)
+api_v1_router.include_router(missions.router)

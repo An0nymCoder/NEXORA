@@ -13,6 +13,12 @@ NexoraEventType = Literal[
     "agent.status_changed",
     "audit.created",
     "system.health_changed",
+    "conversation.message_created",
+    "mission.created",
+    "mission.updated",
+    "mission.status_changed",
+    "mission.delegated",
+    "mission.report_generated",
 ]
 
 

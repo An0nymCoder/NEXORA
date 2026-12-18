@@ -29,6 +29,12 @@ _PERMISSION_DEFINITIONS: dict[str, str] = {
     "audit:read": "Consulter le journal d'audit de sécurité",
     "events:read": "Lire l'historique des événements temps réel",
     "events:stream": "Souscrire au flux Server-Sent Events",
+    "conversation:read": "Consulter les conversations avec Awa",
+    "conversation:write": "Créer des conversations et dialoguer avec Awa",
+    "mission:read": "Consulter les missions, sous-tâches et rapports",
+    "mission:write": "Créer et modifier des missions et livrables",
+    "mission:delegate": "Déléguer une mission aux responsables de département",
+    "mission:transition": "Faire évoluer le statut des missions et valider les transitions",
 }
 
 _ROLE_PERMISSIONS_MAP: dict[str, list[str]] = {
@@ -39,6 +45,8 @@ _ROLE_PERMISSIONS_MAP: dict[str, list[str]] = {
         "agent:read",
         "events:read",
         "events:stream",
+        "conversation:read",
+        "mission:read",
     ],
     # AI agents never hold human/governance admin permissions
     "ai_agent": [],
