@@ -29,6 +29,13 @@ Toutes les variables sont regroupées dans `.env.example` avec des valeurs local
 | `AI_DEFAULT_PROVIDER` | Phase 3+ | `ollama` | Fournisseur IA actif par défaut |
 | `EXTERNAL_SKILLS_ROOT` | Phase 4 | `/home/an0nymcoder/Documents/Skills` | Emplacement externe du catalogue de skills Antigravity |
 | `SKILLS_ALLOW_SCRIPT_EXECUTION` | Oui | `false` | Interdit par défaut l'exécution de scripts issus des skills |
+| `ANTIGRAVITY_BINARY_PATH` | Phase 4.1 | `/usr/local/libexec/agy/agy` | Chemin strictement autorisé du binaire protégé Antigravity CLI |
+| `ANTIGRAVITY_RUNTIME_ENABLED` | Phase 4.1 | `false` | Active l'exécution runtime Antigravity (désactivé par défaut en Phase 4.1) |
+| `NEXORA_WORKSPACES_ROOT` | Phase 4.1 | `var/workspaces` | Racine confinée des workspaces isolés par mission |
+| `RUNTIME_MAX_CONCURRENT_SESSIONS` | Phase 4.1 | `2` | Nombre maximal de sessions runtime concurrentes |
+| `RUNTIME_DEFAULT_TIMEOUT_SECONDS` | Phase 4.1 | `60` | Délai d'exécution maximal par défaut d'une session runtime |
+| `RUNTIME_MAX_OUTPUT_BYTES` | Phase 4.1 | `524288` | Plafond de sortie stdout/stderr par session runtime |
+| `RUNTIME_REQUIRED_TOOL_PERMISSION` | Phase 4.1 | `strict` | Politique `toolPermission` exigée pour toute exécution Antigravity |
 | `LOCAL_RUNTIME_ENABLED` | Oui | `false` | Active la passerelle Local Runtime (Phase 6) |
 
 > **Règle de sécurité :** aucune variable préfixée par `NEXT_PUBLIC_` ne doit contenir de secret, jeton ou clé API.
