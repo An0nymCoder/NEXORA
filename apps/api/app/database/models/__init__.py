@@ -1,7 +1,9 @@
 from app.database.models.agent import Agent
 from app.database.models.audit_log import AuditLog
+from app.database.models.conversation import Conversation, ConversationMessage
 from app.database.models.department import Department
 from app.database.models.event import EventRecord
+from app.database.models.mission import Mission, MissionDependency, MissionLog
 from app.database.models.organization import Organization
 from app.database.models.rbac import Permission, Role, RolePermission, UserRole
 from app.database.models.user import User
@@ -17,4 +19,9 @@ __all__ = [
     "Permission",
     "RolePermission",
     "UserRole",
+    "Conversation",
+    "ConversationMessage",
+    "Mission",
+    "MissionDependency",
+    "MissionLog",
 ]

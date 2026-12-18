@@ -13,8 +13,13 @@ from app.database.base import Base
 from app.database.models import (  # noqa: F401
     Agent,
     AuditLog,
+    Conversation,
+    ConversationMessage,
     Department,
     EventRecord,
+    Mission,
+    MissionDependency,
+    MissionLog,
     Organization,
     Permission,
     Role,
