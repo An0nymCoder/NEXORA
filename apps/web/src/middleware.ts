@@ -3,7 +3,16 @@ import { NextResponse } from "next/server";
 
 import { SESSION_COOKIE_NAME } from "@/lib/env";
 
-const PROTECTED_PREFIXES = ["/dashboard", "/profile", "/organization", "/departments", "/agents", "/audit"];
+const PROTECTED_PREFIXES = [
+  "/dashboard",
+  "/profile",
+  "/organization",
+  "/departments",
+  "/agents",
+  "/audit",
+  "/awa",
+  "/missions",
+];
 
 export function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
@@ -38,5 +47,7 @@ export const config = {
     "/departments/:path*",
     "/agents/:path*",
     "/audit/:path*",
+    "/awa/:path*",
+    "/missions/:path*",
   ],
 };

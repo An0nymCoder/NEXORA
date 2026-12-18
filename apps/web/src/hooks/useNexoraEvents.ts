@@ -11,6 +11,12 @@ const TRACKED_EVENTS: NexoraEventType[] = [
   "agent.status_changed",
   "audit.created",
   "system.health_changed",
+  "conversation.message_created",
+  "mission.created",
+  "mission.updated",
+  "mission.status_changed",
+  "mission.delegated",
+  "mission.report_generated",
 ];
 
 const MAX_RECONNECT_ATTEMPTS = 5;

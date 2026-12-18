@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
-import { Building2, FileSearch, LayoutDashboard, LogOut, Radio, UserCheck } from "lucide-react";
+import { Building2, ClipboardList, FileSearch, LayoutDashboard, LogOut, MessageSquareCode, Radio, UserCheck } from "lucide-react";
 
 import { BrandLogo } from "@/components/BrandLogo";
 import { apiRequest } from "@/lib/api-client";
@@ -54,6 +54,8 @@ export function AppShell({ children, userEmail, sseStatus, onReconnectSse }: App
 
   const navItems = [
     { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+    { href: "/awa", label: "Awa", icon: MessageSquareCode },
+    { href: "/missions", label: "Missions", icon: ClipboardList },
     { href: "/organization", label: "Organisation", icon: Building2 },
     { href: "/audit", label: "Audit", icon: FileSearch },
     { href: "/profile", label: "Profil CEO", icon: UserCheck },
@@ -74,6 +76,7 @@ export function AppShell({ children, userEmail, sseStatus, onReconnectSse }: App
               const Icon = item.icon;
               const active =
                 pathname === item.href ||
+                (item.href === "/missions" && pathname.startsWith("/missions/")) ||
                 (item.href === "/organization" &&
                   (pathname.startsWith("/departments/") || pathname.startsWith("/agents/")));
               return (

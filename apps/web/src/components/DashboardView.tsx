@@ -7,9 +7,11 @@ import {
   Bot,
   Building2,
   ChevronRight,
+  ClipboardList,
   Cpu,
   Crown,
   Database,
+  MessageSquareCode,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -21,7 +23,12 @@ import { useCallback, useEffect, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import { useNexoraEvents } from "@/hooks/useNexoraEvents";
 import { ApiError, apiRequest } from "@/lib/api-client";
-import type { EventEnvelope, HealthResponse, OrganizationOverviewResponse } from "@/lib/types";
+import type {
+  EventEnvelope,
+  HealthResponse,
+  MissionListResponse,
+  OrganizationOverviewResponse,
+} from "@/lib/types";
 
 interface DashboardViewProps {
   userEmail: string;
@@ -31,6 +38,7 @@ export function DashboardView({ userEmail }: DashboardViewProps) {
   const router = useRouter();
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [overview, setOverview] = useState<OrganizationOverviewResponse | null>(null);
+  const [missionsSummary, setMissionsSummary] = useState<MissionListResponse | null>(null);
   const [selectedDept, setSelectedDept] = useState<string>("all");
   const [showSpecialists, setShowSpecialists] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -41,7 +49,7 @@ export function DashboardView({ userEmail }: DashboardViewProps) {
     setLoading(true);
     setError(null);
     try {
-      const [healthResult, overviewResult] = await Promise.all([
+      const [healthResult, overviewResult, missionsResult] = await Promise.all([
         apiRequest<HealthResponse>("/api/health").catch((err) => {
           if (err instanceof ApiError && err.status === 503) {
             return {
@@ -57,9 +65,13 @@ export function DashboardView({ userEmail }: DashboardViewProps) {
           throw err;
         }),
         apiRequest<OrganizationOverviewResponse>("/api/organization/overview"),
+        apiRequest<MissionListResponse>("/api/missions").catch(() => null),
       ]);
       setHealth(healthResult);
       setOverview(overviewResult);
+      if (missionsResult) {
+        setMissionsSummary(missionsResult);
+      }
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         router.push("/login");
@@ -84,7 +96,11 @@ export function DashboardView({ userEmail }: DashboardViewProps) {
         event.type === "department.updated" ||
         event.type === "agent.updated" ||
         event.type === "agent.status_changed" ||
-        event.type === "system.health_changed"
+        event.type === "system.health_changed" ||
+        event.type === "mission.created" ||
+        event.type === "mission.updated" ||
+        event.type === "mission.status_changed" ||
+        event.type === "mission.delegated"
       ) {
         void loadData();
       }
@@ -433,39 +449,81 @@ export function DashboardView({ userEmail }: DashboardViewProps) {
           </div>
         </section>
 
-        {/* États vides honnêtes pour les phases ultérieures */}
+        {/* Suivi opérationnel réel des missions + Point d'entrée Awa */}
         <section className="grid gap-4 md:grid-cols-2">
-          <div className="nexora-panel rounded-2xl p-5">
+          <div className="nexora-panel rounded-2xl p-5 space-y-3">
             <div className="flex items-center justify-between">
-              <h2 className="font-mono text-xs uppercase tracking-wider text-nexora-muted">
-                Missions &amp; Workflows
+              <h2 className="flex items-center gap-2 font-mono text-xs uppercase tracking-wider text-nexora-cyan">
+                <ClipboardList className="h-4 w-4" />
+                Suivi opérationnel des missions (réel)
               </h2>
-              <span className="rounded-full border border-nexora-border px-2.5 py-0.5 font-mono text-[11px] text-nexora-muted">
-                Phase 3+
-              </span>
+              <Link href="/missions" className="font-mono text-xs text-nexora-cyan hover:underline">
+                Centre de missions →
+              </Link>
             </div>
-            <p className="mt-3 text-sm text-nexora-muted">
-              Aucune mission enregistrée. Le moteur d&apos;exécution d&apos;Awa et la délégation seront construits en Phase 3.
-            </p>
+            {missionsSummary ? (
+              <div className="grid grid-cols-5 gap-2 text-center font-mono">
+                <div className="rounded-xl border border-nexora-border bg-nexora-bg/60 p-2">
+                  <p className="text-[10px] text-nexora-muted">En attente</p>
+                  <p className="mt-1 text-base font-semibold text-white">
+                    {(missionsSummary.counts_by_status.planned ?? 0) +
+                      (missionsSummary.counts_by_status.queued ?? 0) +
+                      (missionsSummary.counts_by_status.awaiting_approval ?? 0)}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-nexora-border bg-nexora-bg/60 p-2">
+                  <p className="text-[10px] text-nexora-muted">En cours</p>
+                  <p className="mt-1 text-base font-semibold text-nexora-cyan">
+                    {(missionsSummary.counts_by_status.running ?? 0) +
+                      (missionsSummary.counts_by_status.review ?? 0)}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-nexora-border bg-nexora-bg/60 p-2">
+                  <p className="text-[10px] text-nexora-muted">Terminées</p>
+                  <p className="mt-1 text-base font-semibold text-nexora-emerald">
+                    {missionsSummary.counts_by_status.completed ?? 0}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-nexora-border bg-nexora-bg/60 p-2">
+                  <p className="text-[10px] text-nexora-muted">Bloquées</p>
+                  <p className="mt-1 text-base font-semibold text-nexora-amber">
+                    {missionsSummary.counts_by_status.blocked ?? 0}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-nexora-border bg-nexora-bg/60 p-2">
+                  <p className="text-[10px] text-nexora-muted">Échouées</p>
+                  <p className="mt-1 text-base font-semibold text-nexora-pink">
+                    {missionsSummary.counts_by_status.failed ?? 0}
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <p className="text-sm text-nexora-muted">Chargement des indicateurs missions...</p>
+            )}
           </div>
 
-          <div className="nexora-panel rounded-2xl p-5">
+          <div className="nexora-panel rounded-2xl p-5 space-y-3">
             <div className="flex items-center justify-between">
-              <h2 className="font-mono text-xs uppercase tracking-wider text-nexora-muted">
-                Gouvernance &amp; Journal d&apos;audit
+              <h2 className="flex items-center gap-2 font-mono text-xs uppercase tracking-wider text-nexora-cyan">
+                <MessageSquareCode className="h-4 w-4" />
+                Secrétariat Général · Awa
               </h2>
               <ShieldCheck className="h-4 w-4 text-nexora-emerald" />
             </div>
-            <p className="mt-3 text-sm text-nexora-muted">
-              Permissions RBAC actives côté serveur. Toutes les modifications d&apos;organisation et refus de gouvernance sont tracés dans{" "}
-              <Link href="/audit" className="text-nexora-cyan hover:underline">
-                le journal d&apos;audit
-              </Link>
-              .
+            <p className="text-sm text-nexora-muted">
+              Soumettez vos demandes en langage naturel à Awa pour structurer des plans, créer des missions et déléguer aux responsables.
             </p>
-            <div className="mt-3 flex items-center gap-2 font-mono text-xs text-nexora-amber">
-              <ShieldAlert className="h-3.5 w-3.5" />
-              Moteur complet d&apos;approbations prévu en Phase 5.
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <Link
+                href="/awa"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-nexora-cyan/60 bg-nexora-cyan/15 px-3.5 py-2 font-mono text-xs font-medium text-nexora-cyan transition hover:bg-nexora-cyan/25"
+              >
+                Ouvrir le bureau d&apos;Awa →
+              </Link>
+              <span className="flex items-center gap-1.5 font-mono text-[11px] text-nexora-amber">
+                <ShieldAlert className="h-3.5 w-3.5" />
+                AI Gateway prévu en Phase 4
+              </span>
             </div>
           </div>
         </section>
