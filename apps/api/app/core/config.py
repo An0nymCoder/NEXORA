@@ -1,0 +1,119 @@
+from __future__ import annotations
+
+import json
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import EmailStr, Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+DEFAULT_ENV_FILE = REPO_ROOT / ".env"
+
+_FORBIDDEN_JWT_PLACEHOLDERS = {
+    "dev-only-replace-with-32-plus-char-random-secret",
+    "changeme",
+    "secret",
+}
+_FORBIDDEN_PASSWORD_PLACEHOLDERS = {
+    "Replace-With-Strong-Local-Password-123!",
+    "changeme",
+    "password",
+    "admin",
+}
+
+
+class Settings(BaseSettings):
+    """Centralized validated configuration loaded from environment variables."""
+
+    model_config = SettingsConfigDict(
+        env_file=str(DEFAULT_ENV_FILE) if DEFAULT_ENV_FILE.exists() else None,
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=True,
+    )
+
+    APP_ENV: Literal["local", "test", "staging", "production"] = "local"
+    APP_NAME: str = "NEXORA"
+    LOG_LEVEL: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+    API_HOST: str = "127.0.0.1"
+    API_PORT: int = 8100
+
+    DATABASE_URL: str = Field(..., min_length=10)
+    REDIS_URL: str = Field(..., min_length=8)
+
+    JWT_SECRET_KEY: SecretStr
+    JWT_ALGORITHM: Literal["HS256", "HS384", "HS512"] = "HS256"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=60, ge=1, le=1440)
+
+    CEO_EMAIL: EmailStr
+    CEO_FULL_NAME: str = "Founder & CEO"
+    CEO_INITIAL_PASSWORD: SecretStr
+
+    CORS_ORIGINS: list[str] = Field(
+        default_factory=lambda: ["http://localhost:3200", "http://127.0.0.1:3200"]
+    )
+    AGENTS_ROSTER_PATH: str = "agents/roster.json"
+
+    @field_validator("DATABASE_URL")
+    @classmethod
+    def validate_database_url(cls, value: str) -> str:
+        if not value.startswith("postgresql+asyncpg://"):
+            raise ValueError("DATABASE_URL must use the 'postgresql+asyncpg://' async driver.")
+        return value
+
+    @field_validator("REDIS_URL")
+    @classmethod
+    def validate_redis_url(cls, value: str) -> str:
+        if not (value.startswith("redis://") or value.startswith("rediss://")):
+            raise ValueError("REDIS_URL must start with 'redis://' or 'rediss://'.")
+        return value
+
+    @field_validator("CORS_ORIGINS", mode="before")
+    @classmethod
+    def parse_cors_origins(cls, value: object) -> list[str]:
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return []
+            if raw.startswith("["):
+                parsed = json.loads(raw)
+                if isinstance(parsed, list):
+                    return [str(item).strip() for item in parsed if str(item).strip()]
+            return [item.strip() for item in raw.split(",") if item.strip()]
+        raise ValueError("CORS_ORIGINS must be a JSON array or comma-separated string.")
+
+    @model_validator(mode="after")
+    def validate_secrets(self) -> Settings:
+        jwt_raw = self.JWT_SECRET_KEY.get_secret_value()
+        if len(jwt_raw) < 32:
+            raise ValueError("JWT_SECRET_KEY must be at least 32 characters long.")
+        if self.APP_ENV != "test" and jwt_raw in _FORBIDDEN_JWT_PLACEHOLDERS:
+            raise ValueError("JWT_SECRET_KEY must not use a default placeholder value.")
+
+        ceo_pw = self.CEO_INITIAL_PASSWORD.get_secret_value()
+        if len(ceo_pw) < 12:
+            raise ValueError("CEO_INITIAL_PASSWORD must be at least 12 characters long.")
+        if self.APP_ENV != "test" and ceo_pw in _FORBIDDEN_PASSWORD_PLACEHOLDERS:
+            raise ValueError("CEO_INITIAL_PASSWORD must not use a default placeholder value.")
+
+        if not self.CORS_ORIGINS or "*" in self.CORS_ORIGINS:
+            raise ValueError("CORS_ORIGINS must specify explicit origins (wildcard '*' forbidden).")
+
+        return self
+
+    @property
+    def resolved_roster_path(self) -> Path:
+        candidate = Path(self.AGENTS_ROSTER_PATH)
+        if candidate.is_absolute():
+            return candidate
+        return REPO_ROOT / candidate
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached validated application settings."""
+    return Settings()
