@@ -2,52 +2,45 @@
 
 Entreprise virtuelle pilotée par des agents IA spécialisés sous la direction stratégique du **Founder & CEO**.
 
-> **Statut actuel :** Phase 0 — Initialisation technique terminée. Aucun service n'est lancé et le développement applicatif démarre en Phase 1.
+> **Statut actuel :** Phase 1 — Fondations techniques opérationnelles (API FastAPI, Next.js, PostgreSQL + Alembic, Redis, authentification CEO et référentiel organisationnel initial).
 
-## Architecture retenue (Phase 0 / Phase 1)
+## Architecture en place (Phase 1)
 
-- **Style architectural** : Monolithe modulaire avec workers isolés (sans Temporal au démarrage).
-- **Frontend** : Next.js, React, TypeScript (`apps/web`, port `3200`). Référence visuelle initiale : [NEXORA — Bureau des agents.html](Doc/NEXORA%20%E2%80%94%20Bureau%20des%20agents.html).
-- **Backend** : Python, FastAPI (`apps/api`, port `8100`), API REST `/api/v1` et flux temps réel **SSE**.
-- **Données** : PostgreSQL + `pgvector` (port `5442`, source de vérité unique), Redis (port `6380`).
-- **Stockage** : Interface compatible S3 avec MinIO optionnel en développement (`--profile storage`, ports `9010`/`9011`).
-- **AI Gateway** : Couche multi-fournisseurs avec **Ollama** comme premier adaptateur de test (`http://localhost:11434`).
+- **Style architectural** : Monolithe modulaire (`apps/api`) sans Temporal ni microservices prématurés.
+- **Frontend** : Next.js, React, TypeScript, Tailwind CSS, Framer Motion (`apps/web`, `127.0.0.1:3200`).
+- **Backend** : Python 3.12, FastAPI, SQLAlchemy 2 async, Alembic, Argon2, JWT + révocation Redis (`apps/api`, `127.0.0.1:8100`).
+- **Données** : PostgreSQL + `pgvector` (`127.0.0.1:5442`, source de vérité unique), Redis (`127.0.0.1:6380`).
+- **Stockage** : Interface compatible S3 avec MinIO optionnel (`--profile storage`, `127.0.0.1:9010`/`9011`).
 
-## Organisation des agents
+## Lancer et arrêter NEXORA en local
 
-- **Phase 1 (5 agents de pilotage configurés)** :
-  - **Awa** — Secrétaire Générale (Chief of Staff IA)
-  - **Moussa** — CTO / Development Lead (`Development`)
-  - **Fatou** — Head of Audiovisual Production (`Audiovisual`)
-  - **Aminata** — Head of Social Media (`Social Media`)
-  - **Cheikh** — Head of Business Development (`Opportunities`)
-- **Phase 2 (18 spécialistes prévus)** : documentés dans `agents/roster.json` (`enabled: false`), non exécutables à ce stade.
+```bash
+# 1. Vérifier les ports dédiés
+./scripts/check_ports.sh
 
-## Structure du monorepo
+# 2. Démarrer l'infrastructure de base (PostgreSQL + Redis)
+docker compose up -d postgres redis
 
-```text
-NEXORA/
-├── apps/               # Applications web (Next.js) et api (FastAPI)
-├── core/               # Domaines du monolithe modulaire (engine, gateway, skills, etc.)
-├── agents/             # Référentiel et fiches des agents (Phase 1 active, Phase 2 cataloguée)
-├── workers/            # Workers asynchrones et Local Runtime Ubuntu (Phase 6)
-├── infrastructure/     # Configuration PostgreSQL, Redis, S3/MinIO et Docker
-├── skills/             # Registre, politiques et schémas du Skill Manager
-├── docs/               # Documentation technique complémentaire et conventions
-├── tests/              # Stratégie et suites de tests
-├── scripts/            # Outils de vérification (lecture seule / dev)
-├── Doc/                # Documents métier et maquette HTML de référence (non modifiés)
-├── DocTechnique/       # Spécifications techniques initiales (non modifiées)
-└── Logo/               # Visuels de marque candidats (non modifiés)
+# 3. Appliquer les migrations et lancer l'API FastAPI
+cd apps/api
+.venv/bin/alembic upgrade head
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8100
+
+# 4. Dans un second terminal, lancer le frontend Next.js
+cd apps/web
+npm run start   # ou `npm run dev` en développement
+
+# 5. Arrêter les conteneurs NEXORA uniquement (sans toucher aux autres projets)
+docker compose down
 ```
 
 ## Documentation clé
 
+- [Backend FastAPI (`apps/api`)](apps/api/README.md)
+- [Frontend Next.js (`apps/web`)](apps/web/README.md)
 - [Architecture du monorepo](docs/architecture/MONOREPO_ARCHITECTURE.md)
 - [Plan des ports et ressources](docs/architecture/PORTS_AND_RESOURCES.md)
 - [Conventions de développement](docs/specifications/CONVENTIONS_DEVELOPPEMENT.md)
 - [Variables d'environnement](docs/specifications/VARIABLES_ENVIRONNEMENT.md)
-- [Spécification du Skill Manager](docs/specifications/SKILL_MANAGER_SPEC.md)
 - [Sécurité et gouvernance](docs/governance/SECURITE_ET_GOUVERNANCE.md)
-- [Conventions API et SSE](docs/api/API_CONVENTIONS.md)
 - [Feuille de route de référence](DocTechnique/14_ROADMAP.md)
