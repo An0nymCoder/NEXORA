@@ -1,0 +1,18 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  background: radial-gradient(ellipse at 50% 15%, #14162e 0%, #0a0b14 68%);
+  color: #e8e9f5;
+  min-height: 100vh;
+}
+
+.nexora-panel {
+  background: linear-gradient(160deg, #181a34 0%, #101126 100%);
+  border: 1px solid #2a2c4a;
+}
