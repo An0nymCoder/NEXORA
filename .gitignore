@@ -58,6 +58,7 @@ storage-data/
 minio-data/
 pgdata/
 redis-data/
+var/
 uploads/
 deliverables-tmp/
 

@@ -56,6 +56,14 @@ class Settings(BaseSettings):
     )
     AGENTS_ROSTER_PATH: str = "agents/roster.json"
 
+    ANTIGRAVITY_BINARY_PATH: str = "/usr/local/libexec/agy/agy"
+    ANTIGRAVITY_RUNTIME_ENABLED: bool = False
+    NEXORA_WORKSPACES_ROOT: str = "var/workspaces"
+    RUNTIME_MAX_CONCURRENT_SESSIONS: int = Field(default=2, ge=1, le=8)
+    RUNTIME_DEFAULT_TIMEOUT_SECONDS: int = Field(default=60, ge=5, le=600)
+    RUNTIME_MAX_OUTPUT_BYTES: int = Field(default=524_288, ge=4096, le=10_485_760)
+    RUNTIME_REQUIRED_TOOL_PERMISSION: Literal["strict"] = "strict"
+
     @field_validator("DATABASE_URL")
     @classmethod
     def validate_database_url(cls, value: str) -> str:
@@ -105,12 +113,29 @@ class Settings(BaseSettings):
 
         return self
 
+    @field_validator("ANTIGRAVITY_BINARY_PATH")
+    @classmethod
+    def validate_antigravity_binary_path(cls, value: str) -> str:
+        if value != "/usr/local/libexec/agy/agy":
+            raise ValueError(
+                "ANTIGRAVITY_BINARY_PATH must point to the protected binary "
+                "'/usr/local/libexec/agy/agy'."
+            )
+        return value
+
     @property
     def resolved_roster_path(self) -> Path:
         candidate = Path(self.AGENTS_ROSTER_PATH)
         if candidate.is_absolute():
             return candidate
         return REPO_ROOT / candidate
+
+    @property
+    def resolved_workspaces_root(self) -> Path:
+        candidate = Path(self.NEXORA_WORKSPACES_ROOT)
+        if candidate.is_absolute():
+            return candidate.resolve()
+        return (REPO_ROOT / candidate).resolve()
 
 
 @lru_cache(maxsize=1)
