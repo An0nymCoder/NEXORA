@@ -2,10 +2,14 @@
 
 - **Stack** : Next.js 15 (App Router), React 19, TypeScript strict, Tailwind CSS, Framer Motion, Vitest.
 - **Port local dédié** : `3200` (`127.0.0.1`).
-- **Pages Phase 1** :
+- **Pages Phases 1 & 2** :
   - `/login` : connexion CEO réelle via `/api/auth/login` (cookie `httpOnly`).
-  - `/dashboard` : protégé par middleware + vérification session serveur ; état réel API/PostgreSQL/Redis, départements, 5 leads Phase 1 et états vides explicites pour missions/approbations.
-  - `/profile` : protégé ; identité CEO, métadonnées JWT et déconnexion avec révocation Redis.
+  - `/dashboard` : organigramme hiérarchique (`CEO -> Awa [Direction transversale] -> 4 départements opérationnels -> 18 spécialistes désactivés`), état réel services et flux SSE temps réel.
+  - `/organization` : administration de l'organisation et référentiel complet des 23 agents.
+  - `/departments/[id]` : détails, modification autorisée avec confirmation et suppression protégée.
+  - `/agents/[id]` : fiche agent complète, édition métadonnées autorisées, exclusions/gouvernance verrouillées.
+  - `/audit` : consultation paginée et filtrable de `audit_logs`, rafraîchie via SSE.
+  - `/profile` : identité CEO, session JWT active et déconnexion révocable.
 
 ## Commandes
 

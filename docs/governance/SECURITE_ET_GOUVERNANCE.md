@@ -1,31 +1,23 @@
 # Sécurité et Gouvernance NEXORA
 
-Ce document synthétise les garde-fous issus de `DocTechnique/05_GOUVERNANCE_ET_SECURITE.md` à appliquer dès la Phase 1.
+Ce document synthétise les garde-fous issus de `DocTechnique/05_GOUVERNANCE_ET_SECURITE.md` appliqués en Phase 1 et Phase 2.
 
-## 1. Niveaux d'autonomie par type d'action
+## 1. Contrôle d'accès RBAC (Phase 2)
 
-| Niveau | Nature de l'action | Règle d'autorisation |
-|---|---|---|
-| **0** | Lecture, recherche interne, analyse | Automatique selon périmètre agent |
-| **1** | Rédaction de briefs, plans, brouillons | Automatique |
-| **2** | Création/modification de fichiers dans un workspace dédié | Automatique dans le workspace de mission |
-| **3** | Exécution d'outils allowlistés (cloud ou Local Runtime) | Autorisée avec quotas et journalisation |
-| **4** | Action externe, financière, contractuelle, irréversible ou publique | **Approbation humaine CEO obligatoire** |
+- Tables PostgreSQL : `roles`, `permissions`, `role_permissions`, `user_roles`.
+- Rôles système :
+  - `ceo` : toutes les permissions d'administration organisationnelle (`org:read`, `org:write`, `department:read`, `department:write`, `department:delete`, `agent:read`, `agent:write`, `audit:read`, `events:read`, `events:stream`).
+  - `member` : consultation uniquement (`org:read`, `department:read`, `agent:read`, `events:read`, `events:stream`).
+  - `ai_agent` : **aucune permission d'administration** (`403 Forbidden` sur les routes d'administration).
+- Chaque refus d'autorisation est enregistré dans `audit_logs` (`auth.permission.denied`, `status="denied"`).
 
-## 2. Actions soumises par défaut à approbation CEO
+## 2. Verrous de gouvernance Phase 2
 
-- Publication sur tout compte public (LinkedIn, X, Instagram, TikTok, YouTube, etc.).
-- Envoi d'e-mails externes ou messages de prospection commerciale.
-- Toute dépense, achat, abonnement ou engagement contractuel.
-- Suppression définitive ou écrasement majeur de données/livrables.
-- Partage de données sensibles ou confidentielles hors périmètre interne.
-- Déploiement en production ou modification de secrets/permissions.
+- **Aucun contournement possible côté API** : `PATCH /api/v1/agents/{id}` refuse (`403`) toute modification de `is_enabled`, `is_executable`, `status`, `exclusions` ou `governance_rules` et trace `agent.governance_violation.denied`.
+- Les 5 responsables conservent leur statut `configured` (`is_executable = false`).
+- Les 18 spécialistes conservent `is_enabled = false`, `is_executable = false`, `status = "disabled"`.
+- La suppression de la direction transversale `management` est interdite (`403`) et la suppression d'un département contenant des agents est bloquée (`409 Conflict`).
 
-Une approbation est liée à une **action précise**, au **hash des paramètres** et à une **durée de validité**. Toute modification des paramètres invalide l'approbation.
+## 3. Niveaux d'autonomie (Phases ultérieures)
 
-## 3. Sécurité des secrets et de l'exécution
-
-- **Zéro secret en clair dans le code ou Git** : clés API gérées côté serveur via variables protégées / gestionnaire de secrets.
-- **Aucun shell libre pour le LLM** : pas de `shell=True`, pas d'`eval` ; uniquement des outils typés avec validation Pydantic et chemins confinés.
-- **Protection anti-boucle et budgets** : profondeur max de délégation, nombre max d'étapes par run, plafond de coût et timeout par mission.
-- **Journal d'audit immuable (`audit_logs`)** : acteur, mission, outil, paramètres expurgés, décision de politique, approbateur, résultat, modèle/tokens/coût.
+- Niveaux 0 à 4 : les actions externes, dépenses, publications publiques, engagements contractuels et déploiements en production restent strictement soumis à validation humaine CEO (moteur complet d'approbations prévu en Phase 5).

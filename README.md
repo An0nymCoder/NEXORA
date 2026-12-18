@@ -2,14 +2,14 @@
 
 Entreprise virtuelle pilotée par des agents IA spécialisés sous la direction stratégique du **Founder & CEO**.
 
-> **Statut actuel :** Phase 1 — Fondations techniques opérationnelles (API FastAPI, Next.js, PostgreSQL + Alembic, Redis, authentification CEO et référentiel organisationnel initial).
+> **Statut actuel :** Phase 2 — Organisation, gouvernance de base (RBAC + audit) et temps réel SSE opérationnels.
 
-## Architecture en place (Phase 1)
+## Architecture en place (Phases 1 & 2)
 
-- **Style architectural** : Monolithe modulaire (`apps/api`) sans Temporal ni microservices prématurés.
+- **Style architectural** : Monolithe modulaire (`apps/api`) sans Temporal ni microservices.
 - **Frontend** : Next.js, React, TypeScript, Tailwind CSS, Framer Motion (`apps/web`, `127.0.0.1:3200`).
-- **Backend** : Python 3.12, FastAPI, SQLAlchemy 2 async, Alembic, Argon2, JWT + révocation Redis (`apps/api`, `127.0.0.1:8100`).
-- **Données** : PostgreSQL + `pgvector` (`127.0.0.1:5442`, source de vérité unique), Redis (`127.0.0.1:6380`).
+- **Backend** : Python 3.12, FastAPI, SQLAlchemy 2 async, Alembic, Argon2, JWT + révocation Redis, RBAC & SSE (`apps/api`, `127.0.0.1:8100`).
+- **Données & Temps réel** : PostgreSQL + `pgvector` (`127.0.0.1:5442`, source de vérité unique incluant `events` et `audit_logs`), Redis (`127.0.0.1:6380`, révocation JWT + Pub/Sub SSE).
 - **Stockage** : Interface compatible S3 avec MinIO optionnel (`--profile storage`, `127.0.0.1:9010`/`9011`).
 
 ## Lancer et arrêter NEXORA en local
@@ -43,4 +43,5 @@ docker compose down
 - [Conventions de développement](docs/specifications/CONVENTIONS_DEVELOPPEMENT.md)
 - [Variables d'environnement](docs/specifications/VARIABLES_ENVIRONNEMENT.md)
 - [Sécurité et gouvernance](docs/governance/SECURITE_ET_GOUVERNANCE.md)
+- [Conventions API et SSE](docs/api/API_CONVENTIONS.md)
 - [Feuille de route de référence](DocTechnique/14_ROADMAP.md)
