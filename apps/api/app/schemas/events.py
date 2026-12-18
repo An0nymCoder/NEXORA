@@ -19,6 +19,13 @@ NexoraEventType = Literal[
     "mission.status_changed",
     "mission.delegated",
     "mission.report_generated",
+    "runtime.session_started",
+    "runtime.progress",
+    "runtime.tool_requested",
+    "runtime.permission_required",
+    "runtime.error",
+    "runtime.session_completed",
+    "runtime.session_interrupted",
 ]
 
 

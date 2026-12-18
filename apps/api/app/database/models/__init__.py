@@ -6,6 +6,7 @@ from app.database.models.event import EventRecord
 from app.database.models.mission import Mission, MissionDependency, MissionLog
 from app.database.models.organization import Organization
 from app.database.models.rbac import Permission, Role, RolePermission, UserRole
+from app.database.models.runtime_session import RuntimeSession
 from app.database.models.user import User
 
 __all__ = [
@@ -24,4 +25,5 @@ __all__ = [
     "Mission",
     "MissionDependency",
     "MissionLog",
+    "RuntimeSession",
 ]

@@ -35,6 +35,7 @@ _PERMISSION_DEFINITIONS: dict[str, str] = {
     "mission:write": "Créer et modifier des missions et livrables",
     "mission:delegate": "Déléguer une mission aux responsables de département",
     "mission:transition": "Faire évoluer le statut des missions et valider les transitions",
+    "runtime:read": "Consulter l'état et l'historique du runtime Antigravity",
 }
 
 _ROLE_PERMISSIONS_MAP: dict[str, list[str]] = {
@@ -47,6 +48,7 @@ _ROLE_PERMISSIONS_MAP: dict[str, list[str]] = {
         "events:stream",
         "conversation:read",
         "mission:read",
+        "runtime:read",
     ],
     # AI agents never hold human/governance admin permissions
     "ai_agent": [],
