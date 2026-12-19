@@ -60,7 +60,8 @@ class GatewayUsage(BaseModel):
     thinking_tokens: int = Field(default=0, ge=0)
     cache_read_tokens: int = Field(default=0, ge=0)
     total_tokens: int = Field(default=0, ge=0)
-    estimated_cost_usd: float = Field(default=0.0, ge=0.0)
+    cost_status: Literal["known", "estimated", "local_free", "unavailable"] = "unavailable"
+    estimated_cost_usd: float | None = Field(default=None, ge=0.0)
 
 
 class GatewayRequest(BaseModel):

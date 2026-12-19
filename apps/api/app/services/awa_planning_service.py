@@ -24,6 +24,7 @@ from app.modules.ai_gateway import (
 from app.modules.events.event_manager import persist_event, publish_event_to_redis
 from app.modules.orchestration.awa_planner import (
     AwaIntelligentPlanner,
+    _validate_plan_dag,
     topological_order_drafts,
 )
 from app.modules.orchestration.llm_planner import LlmGatewayAwaPlanner, classify_turn_type
@@ -57,6 +58,7 @@ from app.schemas.awa import (
 from app.schemas.conversations import ConversationMessageItem
 from app.schemas.events import EventEnvelope
 from app.schemas.missions import MissionCreateRequest, MissionSummary
+from app.services.ai_budget_service import AiBudgetService
 from app.services.mission_service import MissionService
 from app.services.skill_service import SkillService
 
@@ -93,6 +95,67 @@ class AwaPlanningService:
         self.skills = SkillRepository(session)
         self.org_repo = OrganizationRepository(session)
         self.audit = AuditRepository(session)
+        self.budget = AiBudgetService(session, settings)
+
+    def _resolve_effective_routing(
+        self,
+        *,
+        requested_provider: str | None,
+        requested_model: str | None,
+        requested_effort: str | None,
+    ) -> tuple[str, str, str]:
+        """Server-controlled Awa routing; client overrides rejected unless explicitly allowed."""
+        s = self.settings
+        default_provider = s.AWA_PLANNER_PROVIDER.strip().lower()
+        default_model = s.AWA_PLANNER_MODEL.strip()
+        default_effort = s.AWA_PLANNER_EFFORT
+
+        provider = (requested_provider or default_provider).strip().lower()
+        if requested_model:
+            model = requested_model.strip()
+        elif provider == default_provider:
+            model = default_model
+        elif provider == "ollama":
+            model = s.OLLAMA_DEFAULT_MODEL
+        else:
+            model = default_model
+        effort = requested_effort or default_effort
+
+        override_requested = (
+            provider != default_provider or model != default_model or effort != default_effort
+        )
+        if not override_requested:
+            return provider, model, effort
+
+        if not s.AWA_ALLOW_CLIENT_PROVIDER_OVERRIDE:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "Le routage fournisseur/modèle/effort d'Awa est contrôlé côté serveur ; "
+                    "les overrides client sont désactivés."
+                ),
+            )
+        if provider not in _SUPPORTED_PROVIDERS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Fournisseur LLM non supporté : '{provider}'.",
+            )
+        allowed_models = (
+            s.AWA_ALLOWED_ANTIGRAVITY_MODELS
+            if provider == "antigravity"
+            else [*s.AWA_ALLOWED_OLLAMA_MODELS, s.OLLAMA_DEFAULT_MODEL]
+        )
+        if model not in allowed_models:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Modèle '{model}' non autorisé pour le fournisseur '{provider}'.",
+            )
+        if provider == "ollama" and provider != default_provider and not s.OLLAMA_PLANNING_ENABLED:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="La planification Awa via Ollama n'est pas activée côté serveur.",
+            )
+        return provider, model, effort
 
     async def _require_org_and_awa(self) -> tuple[uuid.UUID, Agent]:
         org = await self.org_repo.get_organization_by_slug("nexora")
@@ -235,7 +298,19 @@ class AwaPlanningService:
     ) -> AwaPlanDraftDetail:
         org_id, _awa = await self._require_org_and_awa()
 
+        if payload.conversation_id is not None:
+            linked_conv = await self.conversations.get_by_id(payload.conversation_id)
+            if (
+                linked_conv is None
+                or linked_conv.organization_id != org_id
+                or linked_conv.owner_user_id != actor.id
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND, detail="Conversation introuvable."
+                )
+
         chosen_planner = self.planner
+        uses_llm_runtime = False
         if payload.use_runtime:
             if self.runtime_planner is None:
                 raise HTTPException(
@@ -246,13 +321,43 @@ class AwaPlanningService:
                     ),
                 )
             chosen_planner = self.runtime_planner
+            uses_llm_runtime = True
 
         approved_skills, _warnings = await self._load_verified_approved_skills(org_id)
-        analysis = await chosen_planner.analyze_request(
-            ceo_message=payload.ceo_request,
-            conversation_context=payload.conversation_context,
-            approved_skills=approved_skills,
-        )
+        reservation_id: uuid.UUID | None = None
+        if uses_llm_runtime:
+            reservation = await self.budget.reserve(
+                organization_id=org_id,
+                user_id=actor.id,
+                conversation_id=payload.conversation_id,
+                provider="antigravity",
+                model=self.settings.AWA_PLANNER_MODEL,
+                ip_address=ip_address,
+            )
+            reservation_id = reservation.id
+        try:
+            analysis = await chosen_planner.analyze_request(
+                ceo_message=payload.ceo_request,
+                conversation_context=payload.conversation_context,
+                approved_skills=approved_skills,
+            )
+        except BaseException as exc:
+            if reservation_id is not None:
+                await self.budget.release_reservation(
+                    reservation_id=reservation_id,
+                    reason=f"{type(exc).__name__}: {redact_text(str(exc))}",
+                )
+            raise
+        if reservation_id is not None:
+            resolved_usage = await self.budget.commit_reservation(
+                reservation_id=reservation_id,
+                raw_usage=dict(analysis.usage_stats or {}),
+                provider="antigravity",
+                model=self.settings.AWA_PLANNER_MODEL,
+            )
+            analysis = analysis.model_copy(
+                update={"usage_stats": resolved_usage.model_dump(mode="json")}
+            )
         # Strict governance override: planning never triggers automatic execution
         analysis = analysis.model_copy(
             update={
@@ -437,6 +542,12 @@ class AwaPlanningService:
             for s in [
                 *analysis.selected_approved_skills,
                 *(s for m in analysis.proposed_missions for s in m.selected_skills),
+                *(
+                    s
+                    for m in analysis.proposed_missions
+                    for sub in m.subtasks
+                    for s in sub.selected_skills
+                ),
             ]
         }
         for skill_ref in all_referenced_skills.values():
@@ -455,17 +566,23 @@ class AwaPlanningService:
                     ),
                 )
 
+        try:
+            _validate_plan_dag(analysis.proposed_missions)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Graphe de dépendances incohérent : {exc}",
+            ) from exc
+
         created_by_ref: dict[int, MissionSummary] = {}
         created_all: list[MissionSummary] = []
         projected_count = 0
+        projected_skill_ids_by_mission: dict[uuid.UUID, set[uuid.UUID]] = {}
 
-        ordered_missions = topological_order_drafts(analysis.proposed_missions)
+        # Pass 1: create every top-level mission in topological order (all PostgreSQL ids known)
+        ordered_missions = topological_order_drafts(analysis.proposed_missions, validate=False)
         for m_draft in ordered_missions:
-            dep_ids = [
-                created_by_ref[idx].id
-                for idx in m_draft.depends_on_indices
-                if idx in created_by_ref
-            ]
+            dep_ids = [created_by_ref[idx].id for idx in m_draft.depends_on_indices]
             created = await mission_svc.create_mission(
                 payload=MissionCreateRequest(
                     title=m_draft.title,
@@ -491,6 +608,7 @@ class AwaPlanningService:
             created_all.append(created)
 
             parent_skill_ids = {s.skill_id for s in m_draft.selected_skills}
+            projected_skill_ids_by_mission[created.id] = parent_skill_ids
             if payload.project_skills_to_workspaces and m_draft.selected_skills:
                 skill_ids = [s.skill_id for s in m_draft.selected_skills]
                 projected = await skill_svc.distribute_to_mission(
@@ -501,13 +619,16 @@ class AwaPlanningService:
                 )
                 projected_count += len(projected)
 
+        # Pass 2: create subtasks; sibling deps and external mission deps resolved to real ids
+        for m_draft in ordered_missions:
+            created = created_by_ref[m_draft.ref_index]
+            parent_skill_ids = projected_skill_ids_by_mission[created.id]
             sub_by_ref: dict[int, MissionSummary] = {}
-            for sub in topological_order_drafts(m_draft.subtasks):
-                sub_dep_ids = [
-                    sub_by_ref[idx].id
-                    for idx in sub.depends_on_indices
-                    if idx in sub_by_ref
-                ]
+            for sub in topological_order_drafts(m_draft.subtasks, validate=False):
+                sub_dep_ids = [sub_by_ref[idx].id for idx in sub.depends_on_indices]
+                sub_dep_ids.extend(
+                    created_by_ref[idx].id for idx in sub.depends_on_mission_indices
+                )
                 created_sub = await mission_svc.create_mission(
                     payload=MissionCreateRequest(
                         title=sub.title,
@@ -677,11 +798,21 @@ class AwaPlanningService:
         return self._serialize_draft(draft)
 
     async def get_llm_status(self) -> AwaLlmStatusResponse:
-        """Return configured AI Gateway provider/model, DB usage, and safety locks."""
+        """Return configured AI Gateway provider/model, ledger usage, and safety locks."""
         org = await self.org_repo.get_organization_by_slug("nexora")
-        usage_summary: dict[str, int | float] = {}
+        usage_summary: dict[str, object] = {}
         if org is not None:
-            usage_summary = await self.drafts.get_monthly_usage_summary(org.id)
+            usage_summary = await self.budget.get_monthly_status(organization_id=org.id)
+        usd_on = self.settings.AI_MONTHLY_BUDGET_USD > 0
+        tok_on = self.settings.AI_MONTHLY_TOKEN_LIMIT > 0
+        if usd_on and tok_on:
+            protection = "usd+tokens"
+        elif usd_on:
+            protection = "usd"
+        elif tok_on:
+            protection = "tokens"
+        else:
+            protection = "disabled"
         return AwaLlmStatusResponse(
             provider=self.settings.AWA_PLANNER_PROVIDER,
             model=self.settings.AWA_PLANNER_MODEL,
@@ -694,6 +825,9 @@ class AwaPlanningService:
             timeout_seconds=self.settings.AI_PLANNER_TIMEOUT_SECONDS,
             max_conversation_turns=self.settings.AI_MAX_CONVERSATION_TURNS,
             monthly_budget_usd=self.settings.AI_MONTHLY_BUDGET_USD,
+            monthly_token_limit=self.settings.AI_MONTHLY_TOKEN_LIMIT,
+            budget_protection=protection,
+            client_override_allowed=self.settings.AWA_ALLOW_CLIENT_PROVIDER_OVERRIDE,
             monthly_usage=usage_summary,
             available_providers=sorted(_SUPPORTED_PROVIDERS),
         )
@@ -754,6 +888,11 @@ class AwaPlanningService:
     ) -> AwaConversationDetailResponse:
         org_id, awa = await self._require_org_and_awa()
         corr_id = correlation_id_ctx.get()
+        provider_eff, model_eff, _effort_eff = self._resolve_effective_routing(
+            requested_provider=payload.provider,
+            requested_model=payload.model,
+            requested_effort=payload.effort,
+        )
 
         conv = Conversation(
             organization_id=org_id,
@@ -767,10 +906,8 @@ class AwaPlanningService:
             identified_constraints=[],
             missing_information=[],
             planning_context={
-                "provider": (
-                    payload.provider or self.settings.AWA_PLANNER_PROVIDER
-                ).strip().lower(),
-                "model": (payload.model or self.settings.AWA_PLANNER_MODEL).strip(),
+                "provider": provider_eff,
+                "model": model_eff,
                 "turn_count": 0,
             },
         )
@@ -798,6 +935,7 @@ class AwaPlanningService:
                     content=payload.initial_message,
                     provider=payload.provider,
                     model=payload.model,
+                    effort=payload.effort,
                     generate_plan=payload.generate_plan,
                 ),
                 owner=owner,
@@ -832,46 +970,20 @@ class AwaPlanningService:
                 ),
             )
 
-        ctx_provider = (conv.planning_context or {}).get("provider")
-        effective_provider = (
-            payload.provider or str(ctx_provider or self.settings.AWA_PLANNER_PROVIDER)
-        ).strip().lower()
-        if effective_provider not in _SUPPORTED_PROVIDERS:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Fournisseur LLM non supporté : '{effective_provider}'.",
-            )
-        effective_model = (
-            payload.model
-            or str((conv.planning_context or {}).get("model") or self.settings.AWA_PLANNER_MODEL)
-        ).strip()
+        effective_provider, effective_model, effective_effort = self._resolve_effective_routing(
+            requested_provider=payload.provider,
+            requested_model=payload.model,
+            requested_effort=payload.effort,
+        )
 
-        if self.settings.AI_MONTHLY_BUDGET_USD > 0:
-            usage_summary = await self.drafts.get_monthly_usage_summary(org_id)
-            spent = float(usage_summary.get("estimated_cost_usd") or 0.0)
-            if spent >= self.settings.AI_MONTHLY_BUDGET_USD:
-                await self.audit.record(
-                    actor_user_id=owner.id,
-                    actor_type="user",
-                    action="awa.llm.budget_exceeded",
-                    target_type="conversation",
-                    target_id=str(conv.id),
-                    status="denied",
-                    correlation_id=correlation_id_ctx.get(),
-                    ip_address=ip_address,
-                    details={
-                        "spent_usd": spent,
-                        "monthly_budget_usd": self.settings.AI_MONTHLY_BUDGET_USD,
-                    },
-                )
-                await self.session.commit()
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail=(
-                        f"Budget mensuel AI Gateway atteint ({spent:.2f} USD / "
-                        f"{self.settings.AI_MONTHLY_BUDGET_USD:.2f} USD)."
-                    ),
-                )
+        reservation = await self.budget.reserve(
+            organization_id=org_id,
+            user_id=owner.id,
+            conversation_id=conv.id,
+            provider=effective_provider,
+            model=effective_model,
+            ip_address=ip_address,
+        )
 
         corr_id = correlation_id_ctx.get()
         ceo_text = payload.content.strip()
@@ -919,7 +1031,7 @@ class AwaPlanningService:
             gateway=gateway,
             provider=effective_provider,
             model=effective_model,
-            effort=self.settings.AWA_PLANNER_EFFORT,
+            effort=effective_effort,  # type: ignore[arg-type]
             timeout_seconds=self.settings.AI_PLANNER_TIMEOUT_SECONDS,
             retry_attempts=self.settings.AI_PLANNER_RETRY_ATTEMPTS,
             max_output_bytes=self.settings.RUNTIME_MAX_OUTPUT_BYTES,
@@ -936,6 +1048,10 @@ class AwaPlanningService:
                 approved_skills=approved_skills,
             )
         except GatewayError as exc:
+            await self.budget.release_reservation(
+                reservation_id=reservation.id,
+                reason=f"{exc.error_code}: {redact_text(str(exc))}",
+            )
             await self.audit.record(
                 actor_user_id=owner.id,
                 actor_type="user",
@@ -957,6 +1073,12 @@ class AwaPlanningService:
                 status_code=exc.status_code,
                 detail=redact_text(str(exc)),
             ) from exc
+        except BaseException as exc:
+            await self.budget.release_reservation(
+                reservation_id=reservation.id,
+                reason=f"{type(exc).__name__}: {redact_text(str(exc))}",
+            )
+            raise
 
         # Enforce immutable backend governance locks
         analysis = analysis.model_copy(
@@ -1033,6 +1155,15 @@ class AwaPlanningService:
         )
         self.session.add(draft)
         await self.session.flush()
+
+        resolved_usage = await self.budget.commit_reservation(
+            reservation_id=reservation.id,
+            raw_usage=dict(analysis.usage_stats or {}),
+            provider=effective_provider,
+            model=effective_model,
+            draft_id=draft.id,
+        )
+        draft.usage_stats = resolved_usage.model_dump(mode="json")
 
         turn_count = int((conv.planning_context or {}).get("turn_count") or 0) + 1
         conv.analysis_state = new_analysis_state

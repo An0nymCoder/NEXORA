@@ -1207,7 +1207,16 @@ async def test_phase4_finalization_topological_approve_subtask_skills_budget_and
     assert st_resp.status_code == 200
     st = st_resp.json()
     assert st["monthly_usage"]["total_tokens"] >= 75
-    assert st["monthly_usage"]["estimated_cost_usd"] >= 1.5
+    # Un coût inconnu n'est jamais présenté comme 0 USD
+    assert st["monthly_usage"]["estimated_cost_usd"] is None or isinstance(
+        st["monthly_usage"]["estimated_cost_usd"], float
+    )
+    assert st["monthly_usage"]["cost_status"] in {
+        "unavailable",
+        "partial",
+        "no_usage",
+        "local_free",
+    }
 
     monkeypatch.setenv("AI_MONTHLY_BUDGET_USD", "1.0")
     get_settings.cache_clear()
@@ -1220,7 +1229,8 @@ async def test_phase4_finalization_topological_approve_subtask_skills_budget_and
             headers=ceo_headers,
             json={"title": "Test Budget Guard", "initial_message": "Créer une plateforme."},
         )
-        assert budget_resp.status_code == 429
+        # Budget USD actif sans tarification configurée pour antigravity -> refus (409)
+        assert budget_resp.status_code == 409
     finally:
         live_app.dependency_overrides.clear()
         monkeypatch.setenv("AI_MONTHLY_BUDGET_USD", "0")

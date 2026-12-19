@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-import json
 import re
 import uuid
 from dataclasses import dataclass
 from typing import Literal
-
-from pydantic import BaseModel, Field
 
 from app.modules.orchestration.delegation_policy import DEPARTMENT_LEAD_MAP
 from app.modules.orchestration.planner import (
@@ -16,10 +13,6 @@ from app.modules.orchestration.planner import (
     PlannerPort,
     SelectedApprovedSkillRef,
 )
-from app.modules.runtime.port import AgentRuntimePort
-from app.modules.runtime.security import RuntimeSecurityError
-from app.modules.runtime.workspace import MissionWorkspaceManager
-from app.schemas.runtime import RuntimeInstructionRequest
 
 _STOPWORDS = {
     "a",
@@ -595,42 +588,87 @@ def assess_ceo_request(
 
 
 def _validate_plan_dag(missions: list[PlannedMissionDraft]) -> None:
-    """Validate that ref_index values and depends_on_indices form an acyclic DAG."""
-    by_idx = {m.ref_index: m for m in missions}
-    if len(by_idx) != len(missions):
+    """Validate global hierarchical DAG across top-level missions and per-parent subtasks."""
+    mission_by_idx = {m.ref_index: m for m in missions}
+    if len(mission_by_idx) != len(missions):
         raise ValueError("Duplicate ref_index values in planned mission drafts.")
+
+    type GraphNode = tuple[str, ...]
+    edges: dict[GraphNode, list[GraphNode]] = {}
+
     for m in missions:
+        m_node: GraphNode = ("M", str(m.ref_index))
+        edges[m_node] = []
+        if m.depends_on_mission_indices:
+            raise ValueError(
+                f"Top-level mission {m.ref_index} must use depends_on_indices, "
+                "not depends_on_mission_indices."
+            )
         for dep in m.depends_on_indices:
-            if dep not in by_idx:
+            if dep not in mission_by_idx:
                 raise ValueError(f"Mission {m.ref_index} depends on unknown ref_index {dep}.")
             if dep == m.ref_index:
                 raise ValueError(f"Mission {m.ref_index} cannot depend on itself.")
+            edges[m_node].append(("M", str(dep)))
 
-    visiting: set[int] = set()
-    visited: set[int] = set()
+        sub_by_idx = {s.ref_index: s for s in m.subtasks}
+        if len(sub_by_idx) != len(m.subtasks):
+            raise ValueError(
+                f"Duplicate subtask ref_index values inside parent mission {m.ref_index}."
+            )
+        for sub in m.subtasks:
+            s_node: GraphNode = ("S", str(m.ref_index), str(sub.ref_index))
+            edges[s_node] = []
+            # Logical containment: parent mission completion presupposes its subtasks
+            edges[m_node].append(s_node)
+            for s_dep in sub.depends_on_indices:
+                if s_dep not in sub_by_idx:
+                    raise ValueError(
+                        f"Subtask {sub.ref_index} (mission {m.ref_index}) depends on unknown "
+                        f"sibling ref_index {s_dep}."
+                    )
+                if s_dep == sub.ref_index:
+                    raise ValueError(
+                        f"Subtask {sub.ref_index} (mission {m.ref_index}) cannot depend on itself."
+                    )
+                edges[s_node].append(("S", str(m.ref_index), str(s_dep)))
+            for m_dep in sub.depends_on_mission_indices:
+                if m_dep not in mission_by_idx:
+                    raise ValueError(
+                        f"Subtask {sub.ref_index} (mission {m.ref_index}) depends on unknown "
+                        f"mission ref_index {m_dep}."
+                    )
+                if m_dep == m.ref_index:
+                    raise ValueError(
+                        f"Subtask {sub.ref_index} cannot depend on its own parent mission "
+                        f"{m.ref_index}."
+                    )
+                edges[s_node].append(("M", str(m_dep)))
 
-    def dfs(node: int) -> None:
+    visiting: set[GraphNode] = set()
+    visited: set[GraphNode] = set()
+
+    def dfs(node: GraphNode) -> None:
         if node in visiting:
             raise ValueError("Dependency cycle detected in Awa mission plan.")
         if node in visited:
             return
         visiting.add(node)
-        for dep in by_idx[node].depends_on_indices:
+        for dep in edges.get(node, ()):
             dfs(dep)
         visiting.remove(node)
         visited.add(node)
 
-    for idx in by_idx:
-        dfs(idx)
-
-    for m in missions:
-        if m.subtasks:
-            _validate_plan_dag(m.subtasks)
+    for node in edges:
+        dfs(node)
 
 
-def topological_order_drafts(missions: list[PlannedMissionDraft]) -> list[PlannedMissionDraft]:
-    """Return mission drafts ordered so every dependency precedes its dependents."""
-    _validate_plan_dag(missions)
+def topological_order_drafts(
+    missions: list[PlannedMissionDraft], *, validate: bool = True
+) -> list[PlannedMissionDraft]:
+    """Return mission or sibling-subtask drafts ordered so dependencies precede dependents."""
+    if validate:
+        _validate_plan_dag(missions)
     by_idx = {m.ref_index: m for m in missions}
     visited: set[int] = set()
     ordered: list[PlannedMissionDraft] = []
@@ -639,7 +677,8 @@ def topological_order_drafts(missions: list[PlannedMissionDraft]) -> list[Planne
         if idx in visited:
             return
         for dep in by_idx[idx].depends_on_indices:
-            visit(dep)
+            if dep in by_idx:
+                visit(dep)
         visited.add(idx)
         ordered.append(by_idx[idx])
 
@@ -1039,194 +1078,5 @@ class AwaIntelligentPlanner(PlannerPort):
             tool_permission_policy="strict",
             auto_execution_enabled=False,
             proposed_missions=missions,
-            dispatched=False,
-        )
-
-
-class _LlmPlanSchema(BaseModel):
-    """Schema requested from Antigravity runtime during planning."""
-
-    request_assessment: Literal["valid", "ambiguous", "incomplete"] = "valid"
-    confidence_score: float = Field(default=0.85, ge=0.0, le=1.0)
-    detected_intent: str
-    summary_reply: str
-    targeted_departments: list[str] = Field(default_factory=list)
-    objectives: list[str] = Field(default_factory=list)
-    constraints: list[str] = Field(default_factory=list)
-    deliverables: list[str] = Field(default_factory=list)
-    missing_information: list[str] = Field(default_factory=list)
-    clarification_questions: list[str] = Field(default_factory=list)
-    sensitive_actions_detected: list[str] = Field(default_factory=list)
-    required_competencies: list[str] = Field(default_factory=list)
-    selected_skill_slugs: list[str] = Field(default_factory=list)
-    overall_complexity: Literal["low", "medium", "high", "critical"] = "medium"
-    proposed_missions: list[PlannedMissionDraft] = Field(default_factory=list)
-
-
-class AntigravityAwaPlanner(PlannerPort):
-    """Antigravity-backed Awa planner enforcing sandbox, strict mode & APPROVED skills."""
-
-    def __init__(
-        self,
-        *,
-        runtime: AgentRuntimePort,
-        workspace_manager: MissionWorkspaceManager,
-        allow_real_runtime: bool = False,
-        timeout_seconds: int = 60,
-    ) -> None:
-        self.runtime = runtime
-        self.workspace_manager = workspace_manager
-        self.allow_real_runtime = allow_real_runtime
-        self.timeout_seconds = timeout_seconds
-
-    async def analyze_request(
-        self,
-        *,
-        ceo_message: str,
-        conversation_context: str = "",
-        approved_skills: list[ApprovedSkillCandidate] | None = None,
-    ) -> AwaAnalysisResult:
-        identity = self.runtime.identify()
-        if not identity.is_simulated and not self.allow_real_runtime:
-            raise RuntimeSecurityError(
-                "Real Antigravity planning is disabled (ANTIGRAVITY_RUNTIME_ENABLED=false)."
-            )
-
-        verified_skills = [
-            s
-            for s in (approved_skills or [])
-            if s.status == "APPROVED" and not s.source_modified_detected
-        ]
-        by_slug = {s.slug: s for s in verified_skills}
-
-        planning_id = uuid.uuid4()
-        ws = self.workspace_manager.prepare_workspace(
-            mission_id=planning_id,
-            agent_slug="awa",
-            agent_instructions=(
-                "Tu es Awa, Secrétaire Générale IA de NEXORA.\n"
-                "Analyse la demande du CEO et produis uniquement un JSON structuré.\n"
-                "Règles impératives :\n"
-                "- N'exécute aucune mission et ne lance aucun outil.\n"
-                "- N'active aucun des 18 spécialistes (leads Phase 1 uniquement : "
-                "awa, moussa, fatou, aminata, cheikh).\n"
-                "- N'utilise QUE les slugs de skills APPROVED fournis.\n"
-            ),
-            mission_context={
-                "mode": "planning_only",
-                "ceo_request": ceo_message.strip(),
-                "conversation_context": conversation_context,
-                "approved_skills": [
-                    {
-                        "slug": s.slug,
-                        "domain": s.domain,
-                        "category": s.category,
-                        "description": s.description,
-                        "score_total": s.score_total,
-                    }
-                    for s in verified_skills
-                ],
-            },
-            approved_skill_names=[],
-        )
-
-        prompt_payload = {
-            "role": "Awa · Secrétaire Générale",
-            "ceo_message": ceo_message.strip(),
-            "conversation_context": conversation_context,
-            "approved_skill_slugs": sorted(by_slug.keys()),
-        }
-        req = RuntimeInstructionRequest(
-            prompt=json.dumps(prompt_payload, ensure_ascii=False),
-            agent_slug="awa",
-            workspace_path=ws.root_dir,
-            sandbox_enabled=True,
-            tool_permission="strict",
-            disable_slash_commands=True,
-            no_server=True,
-            use_plan_mode=False,
-            timeout_seconds=self.timeout_seconds,
-            json_schema=_LlmPlanSchema.model_json_schema(),
-            allowed_skill_slugs=sorted(by_slug.keys()),
-        )
-
-        result = await self.runtime.run(req)
-        if result.status != "completed" or not result.structured_output:
-            raise RuntimeSecurityError(
-                f"Antigravity planning did not produce structured output ({result.status})."
-            )
-
-        parsed = _LlmPlanSchema.model_validate(result.structured_output)
-        _validate_plan_dag(parsed.proposed_missions)
-
-        # Enforce backend governance: strip any skill slug not strictly APPROVED in DB
-        selected_refs: list[SelectedApprovedSkillRef] = []
-        seen_slugs: set[str] = set()
-        for slug in parsed.selected_skill_slugs:
-            candidate = by_slug.get(slug)
-            if candidate is not None and slug not in seen_slugs:
-                seen_slugs.add(slug)
-                selected_refs.append(
-                    SelectedApprovedSkillRef(
-                        skill_id=candidate.skill_id,
-                        slug=candidate.slug,
-                        name=candidate.name,
-                        domain=candidate.domain,
-                        category=candidate.category,
-                        score_total=candidate.score_total,
-                        sha256_digest=candidate.sha256_digest,
-                        selection_reason=(
-                            "Sélectionné lors de la planification runtime (vérifié APPROVED)."
-                        ),
-                    )
-                )
-
-        # Enforce strict APPROVED-only filtering per mission draft as well
-        sanitized_missions: list[PlannedMissionDraft] = []
-        for mission in parsed.proposed_missions:
-            filtered_mission_skills = [
-                SelectedApprovedSkillRef(
-                    skill_id=by_slug[ref.slug].skill_id,
-                    slug=by_slug[ref.slug].slug,
-                    name=by_slug[ref.slug].name,
-                    domain=by_slug[ref.slug].domain,
-                    category=by_slug[ref.slug].category,
-                    score_total=by_slug[ref.slug].score_total,
-                    sha256_digest=by_slug[ref.slug].sha256_digest,
-                    selection_reason=ref.selection_reason or "Vérifié APPROVED.",
-                )
-                for ref in mission.selected_skills
-                if ref.slug in by_slug
-            ]
-            sanitized_missions.append(
-                mission.model_copy(update={"selected_skills": filtered_mission_skills})
-            )
-
-        skill_gaps: list[str] = []
-        if not verified_skills and parsed.request_assessment == "valid":
-            skill_gaps.append("Aucun skill APPROVED disponible dans le Skill Manager.")
-
-        return AwaAnalysisResult(
-            planner_mode="antigravity_runtime",
-            ai_gateway_connected=not identity.is_simulated,
-            request_assessment=parsed.request_assessment,
-            confidence_score=parsed.confidence_score,
-            detected_intent=parsed.detected_intent,
-            summary_reply=parsed.summary_reply,
-            targeted_departments=parsed.targeted_departments,
-            objectives=parsed.objectives,
-            constraints=parsed.constraints,
-            deliverables=parsed.deliverables,
-            missing_information=parsed.missing_information,
-            clarification_questions=parsed.clarification_questions,
-            sensitive_actions_detected=parsed.sensitive_actions_detected,
-            required_competencies=parsed.required_competencies,
-            selected_approved_skills=selected_refs,
-            skill_gaps=skill_gaps,
-            overall_complexity=parsed.overall_complexity,
-            runtime_used=identity.runtime_name,
-            tool_permission_policy="strict",
-            auto_execution_enabled=False,
-            proposed_missions=sanitized_missions,
             dispatched=False,
         )

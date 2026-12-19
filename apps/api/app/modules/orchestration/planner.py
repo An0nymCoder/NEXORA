@@ -55,6 +55,7 @@ class PlannedMissionDraft(BaseModel):
     requires_ceo_approval: bool = False
     approval_reason: str | None = None
     depends_on_indices: list[int] = Field(default_factory=list)
+    depends_on_mission_indices: list[int] = Field(default_factory=list)
     subtasks: list[PlannedMissionDraft] = Field(default_factory=list)
     complexity: Literal["low", "medium", "high", "critical"] = "medium"
     estimated_effort: str = "standard"

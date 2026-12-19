@@ -1,4 +1,5 @@
 from app.database.models.agent import Agent
+from app.database.models.ai_budget import AiBudgetAccount, AiBudgetReservation
 from app.database.models.audit_log import AuditLog
 from app.database.models.conversation import Conversation, ConversationMessage
 from app.database.models.department import Department
@@ -19,6 +20,8 @@ from app.database.models.user import User
 __all__ = [
     "User",
     "Organization",
+    "AiBudgetAccount",
+    "AiBudgetReservation",
     "AwaPlanDraft",
     "Department",
     "Agent",

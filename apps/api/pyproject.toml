@@ -43,3 +43,11 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
+
+# Historical migrations 0001-0003 were applied before the 100-column rule was enforced.
+# They are immutable (rewriting applied revisions is unsafe), so only E501 is waived for
+# those three files. New migrations (0004+) and all application code remain fully linted.
+[tool.ruff.lint.per-file-ignores]
+"migrations/versions/20261218_0001_*.py" = ["E501"]
+"migrations/versions/20261218_0002_*.py" = ["E501"]
+"migrations/versions/20261218_0003_*.py" = ["E501"]

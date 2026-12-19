@@ -16,13 +16,11 @@ from app.database.models.runtime_session import RuntimeSession
 from app.database.models.skill import Skill
 from app.database.session import close_db_engine, get_session_factory, init_db_engine
 from app.main import create_app
-from app.modules.orchestration.awa_planner import (
-    AntigravityAwaPlanner,
-    AwaIntelligentPlanner,
-)
+from app.modules.ai_gateway import AntigravityGatewayAdapter, GatewayError
+from app.modules.orchestration.awa_planner import AwaIntelligentPlanner
+from app.modules.orchestration.llm_planner import LlmGatewayAwaPlanner
 from app.modules.orchestration.planner import ApprovedSkillCandidate
 from app.modules.runtime.fake_runtime import FakeAgentRuntime
-from app.modules.runtime.security import RuntimeSecurityError
 from app.modules.runtime.workspace import MissionWorkspaceManager
 from app.modules.skills.importer import compute_directory_sha256
 from app.repositories.organization_repository import OrganizationRepository
@@ -482,14 +480,17 @@ async def test_antigravity_awa_planner_sandbox_strict_and_skill_filtering(
     fake_rt = FakeAgentRuntime(workspaces_root=tmp_path / "workspaces")
 
     # Guard: non-simulated runtime forbidden when allow_real_runtime=False.
-    planner = AntigravityAwaPlanner(
-        runtime=fake_rt,
-        workspace_manager=ws_manager,
-        allow_real_runtime=False,
+    planner = LlmGatewayAwaPlanner(
+        gateway=AntigravityGatewayAdapter(
+            runtime=fake_rt, workspace_manager=ws_manager, allow_real_calls=False
+        ),
+        provider="antigravity",
+        model="gemini-4-hydrogen-low",
+        retry_attempts=0,
     )
 
-    # FakeAgentRuntime returns structured_output=None by default -> blocked cleanly
-    with pytest.raises(RuntimeSecurityError):
+    # FakeAgentRuntime returns no structured output -> blocked cleanly (no fake success)
+    with pytest.raises(GatewayError):
         await planner.analyze_request(ceo_message="Créer une API Python sécurisée.")
 
     # Inject controlled FakeAgentRuntime returning structured schema JSON with an unauthorized slug
@@ -551,16 +552,21 @@ async def test_antigravity_awa_planner_sandbox_strict_and_skill_filtering(
             source_modified_detected=False,
         )
     ]
-    rt_planner = AntigravityAwaPlanner(
-        runtime=_StructuredFakeRuntime(workspaces_root=tmp_path / "workspaces"),
-        workspace_manager=ws_manager,
-        allow_real_runtime=False,
+    rt_planner = LlmGatewayAwaPlanner(
+        gateway=AntigravityGatewayAdapter(
+            runtime=_StructuredFakeRuntime(workspaces_root=tmp_path / "workspaces"),
+            workspace_manager=ws_manager,
+            allow_real_calls=False,
+        ),
+        provider="antigravity",
+        model="gemini-4-hydrogen-low",
+        retry_attempts=0,
     )
     out = await rt_planner.analyze_request(
         ceo_message="Créer une API REST sécurisée",
         approved_skills=approved_only,
     )
-    assert out.planner_mode == "antigravity_runtime"
+    assert out.planner_mode == "antigravity_llm"
     assert out.ai_gateway_connected is False  # Fake runtime is honestly marked non-real
     assert out.tool_permission_policy == "strict"
     assert out.auto_execution_enabled is False

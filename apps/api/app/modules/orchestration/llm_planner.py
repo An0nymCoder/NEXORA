@@ -100,8 +100,8 @@ def classify_turn_type(
     return "clarification"
 
 
-class _LlmSubtaskDraftSchema(BaseModel):
-    """Non-recursive 1-level subtask schema compatible with Gemini structured JSON output."""
+class _LlmBaseDraftSchema(BaseModel):
+    """Shared non-recursive draft fields compatible with Gemini structured JSON output."""
 
     ref_index: int
     title: str = Field(..., min_length=3, max_length=180)
@@ -125,7 +125,13 @@ class _LlmSubtaskDraftSchema(BaseModel):
     constraints: list[str] = Field(default_factory=list)
 
 
-class _LlmMissionDraftSchema(_LlmSubtaskDraftSchema):
+class _LlmSubtaskDraftSchema(_LlmBaseDraftSchema):
+    """Non-recursive 1-level subtask schema distinguishing sibling vs mission dependencies."""
+
+    depends_on_mission_indices: list[int] = Field(default_factory=list)
+
+
+class _LlmMissionDraftSchema(_LlmBaseDraftSchema):
     """Non-recursive mission draft schema (max 1 subtask level) for Gemini structured output."""
 
     subtasks: list[_LlmSubtaskDraftSchema] = Field(default_factory=list)
@@ -214,7 +220,11 @@ class LlmGatewayAwaPlanner(PlannerPort):
             "4. Si la demande est ambiguë ou incomplète, définis request_assessment='ambiguous' "
             "ou 'incomplete', pose des clarification_questions précises et laisse "
             "proposed_missions=[].\n"
-            "5. Toute réponse doit être un objet JSON strictement conforme au schéma.\n\n"
+            "5. Pour les dépendances : sur une mission principale, utilise depends_on_indices "
+            "(ref_index d'autres missions principales). Sur une sous-tâche, utilise "
+            "depends_on_indices pour les sous-tâches sœurs et depends_on_mission_indices "
+            "pour une mission principale externe (jamais sa propre mission parente).\n"
+            "6. Toute réponse doit être un objet JSON strictement conforme au schéma.\n\n"
             f"Type de tour détecté : {self.turn_type}\n"
             f"État mémorisé de cette conversation : {state_json}\n"
             f"Skills APPROVED disponibles : {catalog_json}"
@@ -267,13 +277,18 @@ class LlmGatewayAwaPlanner(PlannerPort):
 
     def _to_planned_mission_draft(
         self,
-        item: _LlmSubtaskDraftSchema,
+        item: _LlmBaseDraftSchema,
         *,
         raw_item: Any,
         by_slug: dict[str, ApprovedSkillCandidate],
         rejected_suggestions: list[str],
         subtasks: list[PlannedMissionDraft] | None = None,
     ) -> PlannedMissionDraft:
+        mission_deps = (
+            list(item.depends_on_mission_indices)
+            if isinstance(item, _LlmSubtaskDraftSchema)
+            else []
+        )
         return PlannedMissionDraft(
             ref_index=item.ref_index,
             title=item.title,
@@ -288,6 +303,7 @@ class LlmGatewayAwaPlanner(PlannerPort):
             requires_ceo_approval=item.requires_ceo_approval,
             approval_reason=item.approval_reason.strip() or None,
             depends_on_indices=list(item.depends_on_indices),
+            depends_on_mission_indices=mission_deps,
             subtasks=subtasks or [],
             complexity=item.complexity,
             estimated_effort=item.estimated_effort,

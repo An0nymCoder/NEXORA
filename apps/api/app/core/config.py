@@ -77,6 +77,40 @@ class Settings(BaseSettings):
     AI_PLANNER_RETRY_ATTEMPTS: int = Field(default=2, ge=0, le=3)
     AI_MAX_CONVERSATION_TURNS: int = Field(default=12, ge=2, le=40)
     AI_MONTHLY_BUDGET_USD: float = Field(default=0.0, ge=0.0)
+    AI_MONTHLY_TOKEN_LIMIT: int = Field(default=0, ge=0)
+    AI_RESERVATION_TTL_SECONDS: int = Field(default=180, ge=30, le=3600)
+    AI_DEFAULT_RESERVATION_TOKENS: int = Field(default=4096, ge=256, le=200_000)
+    AI_MODEL_PRICING_JSON: dict[str, dict[str, float]] = Field(default_factory=dict)
+    AWA_ALLOW_CLIENT_PROVIDER_OVERRIDE: bool = False
+    OLLAMA_PLANNING_ENABLED: bool = False
+    AWA_ALLOWED_ANTIGRAVITY_MODELS: list[str] = Field(
+        default_factory=lambda: [
+            "gemini-4-hydrogen-low",
+            "gemini-4-hydrogen-medium",
+            "gemini-4-hydrogen-high",
+            "gemini-4-hydrogen-xhigh",
+            "gemini-4-neon-low",
+            "gemini-4-neon-medium",
+            "gemini-4-neon-high",
+            "gemini-4-neon-xhigh",
+            "gemini-4-carbon-low",
+            "gemini-4-carbon-medium",
+            "gemini-4-carbon-high",
+            "gemini-helium-low",
+            "gemini-helium-medium",
+            "gemini-helium-high",
+            "gemini-helium-xhigh",
+            "claude-sonnet-5-5-low",
+            "claude-sonnet-5-5-medium",
+            "claude-sonnet-5-5-high",
+            "claude-opus-5-5-low",
+            "claude-opus-5-5-medium",
+            "claude-opus-5-5-high",
+        ]
+    )
+    AWA_ALLOWED_OLLAMA_MODELS: list[str] = Field(
+        default_factory=lambda: ["llama3.2", "qwen2.5:3b", "qwen2.5:7b"]
+    )
     OLLAMA_BASE_URL: str = "http://127.0.0.1:11434"
     OLLAMA_DEFAULT_MODEL: str = "llama3.2"
     ANTHROPIC_API_KEY: SecretStr | None = None
@@ -117,6 +151,52 @@ class Settings(BaseSettings):
                     return [str(item).strip() for item in parsed if str(item).strip()]
             return [item.strip() for item in raw.split(",") if item.strip()]
         raise ValueError("CORS_ORIGINS must be a JSON array or comma-separated string.")
+
+    @field_validator("AI_MODEL_PRICING_JSON", mode="before")
+    @classmethod
+    def parse_ai_model_pricing(cls, value: object) -> dict[str, dict[str, float]]:
+        if value is None or value == "":
+            return {}
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return {}
+            parsed = json.loads(raw)
+        elif isinstance(value, dict):
+            parsed = value
+        else:
+            raise ValueError("AI_MODEL_PRICING_JSON must be a JSON object mapping model keys.")
+        if not isinstance(parsed, dict):
+            raise ValueError("AI_MODEL_PRICING_JSON must be a JSON object.")
+        cleaned: dict[str, dict[str, float]] = {}
+        for k, entry in parsed.items():
+            if not isinstance(entry, dict):
+                raise ValueError(f"Tarif invalide pour '{k}' dans AI_MODEL_PRICING_JSON.")
+            in_rate = float(entry.get("input_per_1m_usd", 0.0))
+            out_rate = float(entry.get("output_per_1m_usd", 0.0))
+            if in_rate < 0 or out_rate < 0:
+                raise ValueError(f"Tarif négatif interdit pour '{k}'.")
+            cleaned[str(k).strip()] = {
+                "input_per_1m_usd": in_rate,
+                "output_per_1m_usd": out_rate,
+            }
+        return cleaned
+
+    @field_validator("AWA_ALLOWED_ANTIGRAVITY_MODELS", "AWA_ALLOWED_OLLAMA_MODELS", mode="before")
+    @classmethod
+    def parse_allowed_models(cls, value: object) -> list[str]:
+        if isinstance(value, list):
+            return [str(v).strip() for v in value if str(v).strip()]
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return []
+            if raw.startswith("["):
+                parsed = json.loads(raw)
+                if isinstance(parsed, list):
+                    return [str(v).strip() for v in parsed if str(v).strip()]
+            return [v.strip() for v in raw.split(",") if v.strip()]
+        raise ValueError("Model allowlist must be a JSON array or comma-separated string.")
 
     @model_validator(mode="after")
     def validate_secrets(self) -> Settings:

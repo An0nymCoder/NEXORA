@@ -24,6 +24,7 @@ from app.modules.ai_gateway.port import (
     GatewayUsage,
     LlmGatewayPort,
 )
+from app.modules.ai_gateway.pricing import resolve_usage_cost
 from app.modules.runtime.antigravity_adapter import AntigravityRuntimeAdapter
 from app.modules.runtime.port import AgentRuntimePort
 from app.modules.runtime.security import RuntimeSecurityError
@@ -103,10 +104,12 @@ class AntigravityGatewayAdapter(LlmGatewayPort):
         runtime: AgentRuntimePort,
         workspace_manager: MissionWorkspaceManager,
         allow_real_calls: bool = False,
+        settings: Settings | None = None,
     ) -> None:
         self.runtime = runtime
         self.workspace_manager = workspace_manager
         self.allow_real_calls = allow_real_calls
+        self.settings = settings
 
     @property
     def provider_id(self) -> str:
@@ -240,8 +243,16 @@ class AntigravityGatewayAdapter(LlmGatewayPort):
                 thinking_tokens=result.usage.thinking_tokens,
                 cache_read_tokens=result.usage.cache_read_tokens,
                 total_tokens=result.usage.total_tokens,
-                estimated_cost_usd=0.0,
+                cost_status="unavailable",
+                estimated_cost_usd=None,
             )
+            if self.settings is not None:
+                usage = resolve_usage_cost(
+                    settings=self.settings,
+                    provider=self.provider_id,
+                    model=request.model,
+                    usage=usage,
+                )
             return GatewayResponse(
                 provider=self.provider_id,
                 model=request.model,
@@ -261,8 +272,9 @@ class AntigravityGatewayAdapter(LlmGatewayPort):
 class OllamaGatewayAdapter(LlmGatewayPort):
     """HTTP AI Gateway adapter for local/private Ollama instances."""
 
-    def __init__(self, *, base_url: str) -> None:
+    def __init__(self, *, base_url: str, settings: Settings | None = None) -> None:
         self.base_url = base_url.rstrip("/")
+        self.settings = settings
 
     @property
     def provider_id(self) -> str:
@@ -330,17 +342,27 @@ class OllamaGatewayAdapter(LlmGatewayPort):
 
             in_tok = int(data.get("prompt_eval_count") or 0)
             out_tok = int(data.get("eval_count") or 0)
+            usage = GatewayUsage(
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                total_tokens=in_tok + out_tok,
+                cost_status="local_free",
+                estimated_cost_usd=0.0,
+            )
+            if self.settings is not None:
+                usage = resolve_usage_cost(
+                    settings=self.settings,
+                    provider=self.provider_id,
+                    model=request.model,
+                    usage=usage,
+                )
             return GatewayResponse(
                 provider=self.provider_id,
                 model=request.model,
                 is_simulated=False,
                 raw_text=raw_content,
                 structured_output=structured,
-                usage=GatewayUsage(
-                    input_tokens=in_tok,
-                    output_tokens=out_tok,
-                    total_tokens=in_tok + out_tok,
-                ),
+                usage=usage,
                 duration_ms=int((time.monotonic() - t0) * 1000),
                 attempts_used=attempt,
             )
@@ -370,10 +392,11 @@ def build_planning_gateway(
             runtime=rt,
             workspace_manager=ws_manager,
             allow_real_calls=settings.ANTIGRAVITY_PLANNING_ENABLED,
+            settings=settings,
         )
 
     if provider == "ollama":
-        return OllamaGatewayAdapter(base_url=settings.OLLAMA_BASE_URL)
+        return OllamaGatewayAdapter(base_url=settings.OLLAMA_BASE_URL, settings=settings)
 
     raise GatewayUnavailableError(
         f"Fournisseur AI Gateway non supporté ou non configuré : '{provider}'."

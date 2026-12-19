@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -107,8 +107,14 @@ class AwaLlmStatusResponse(BaseModel):
     timeout_seconds: int
     max_conversation_turns: int
     monthly_budget_usd: float = 0.0
+    monthly_token_limit: int = 0
+    budget_protection: str = "disabled"
+    client_override_allowed: bool = False
     monthly_usage: dict[str, Any] = Field(default_factory=dict)
     available_providers: list[str]
+
+
+EffortLiteral = Literal["none", "low", "medium", "high", "xhigh", "max"]
 
 
 class AwaConversationCreateRequest(BaseModel):
@@ -116,6 +122,7 @@ class AwaConversationCreateRequest(BaseModel):
     initial_message: str | None = Field(default=None, min_length=2, max_length=8000)
     provider: str | None = Field(default=None, min_length=2, max_length=64)
     model: str | None = Field(default=None, min_length=2, max_length=120)
+    effort: EffortLiteral | None = None
     generate_plan: bool = False
 
 
@@ -123,6 +130,7 @@ class AwaConversationMessageRequest(BaseModel):
     content: str = Field(..., min_length=2, max_length=8000)
     provider: str | None = Field(default=None, min_length=2, max_length=64)
     model: str | None = Field(default=None, min_length=2, max_length=120)
+    effort: EffortLiteral | None = None
     generate_plan: bool = False
 
 
