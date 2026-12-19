@@ -12,6 +12,7 @@ import {
   MessageSquareCode,
   Radio,
   ShieldCheck,
+  Sparkles,
   UserCheck,
 } from "lucide-react";
 
@@ -65,6 +66,7 @@ export function AppShell({ children, userEmail, sseStatus, onReconnectSse }: App
   const navItems = [
     { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
     { href: "/awa", label: "Awa", icon: MessageSquareCode },
+    { href: "/awa/plans", label: "Planification", icon: Sparkles },
     { href: "/missions", label: "Missions", icon: ClipboardList },
     { href: "/skills", label: "Skills", icon: ShieldCheck },
     { href: "/organization", label: "Organisation", icon: Building2 },

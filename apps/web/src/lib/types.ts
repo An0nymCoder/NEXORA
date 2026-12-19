@@ -137,7 +137,10 @@ export type NexoraEventType =
   | "skill.imported"
   | "skill.analyzed"
   | "skill.status_changed"
-  | "skill.distributed";
+  | "skill.distributed"
+  | "awa.plan_created"
+  | "awa.draft_approved"
+  | "awa.draft_rejected";
 
 export interface EventEnvelope {
   id: string;
@@ -167,6 +170,17 @@ export type MissionStatus =
 
 export type MissionPriority = "low" | "normal" | "high" | "urgent";
 
+export interface SelectedApprovedSkillRef {
+  skill_id: string;
+  slug: string;
+  name: string;
+  domain: string;
+  category: string;
+  score_total: number;
+  sha256_digest: string;
+  selection_reason: string;
+}
+
 export interface PlannedMissionDraft {
   ref_index: number;
   title: string;
@@ -182,15 +196,38 @@ export interface PlannedMissionDraft {
   approval_reason: string | null;
   depends_on_indices: number[];
   subtasks: PlannedMissionDraft[];
+  complexity?: "low" | "medium" | "high" | "critical";
+  estimated_effort?: string;
+  required_competencies?: string[];
+  selected_skills?: SelectedApprovedSkillRef[];
+  constraints?: string[];
 }
 
 export interface AwaAnalysisPayload {
-  planner_mode?: "controlled_simulation" | "ai_gateway";
+  planner_mode?:
+    | "controlled_simulation"
+    | "ai_gateway"
+    | "structured_planner"
+    | "antigravity_runtime";
   ai_gateway_connected?: boolean;
+  request_assessment?: "valid" | "ambiguous" | "incomplete";
+  confidence_score?: number;
   detected_intent?: string;
+  summary_reply?: string;
   targeted_departments?: string[];
+  objectives?: string[];
+  constraints?: string[];
+  deliverables?: string[];
   missing_information?: string[];
+  clarification_questions?: string[];
   sensitive_actions_detected?: string[];
+  required_competencies?: string[];
+  selected_approved_skills?: SelectedApprovedSkillRef[];
+  skill_gaps?: string[];
+  overall_complexity?: "low" | "medium" | "high" | "critical";
+  runtime_used?: string | null;
+  tool_permission_policy?: "strict";
+  auto_execution_enabled?: boolean;
   proposed_missions?: PlannedMissionDraft[];
   dispatched?: boolean;
 }
@@ -439,4 +476,54 @@ export interface MissionSkillSelectionItem {
   score_snapshot: number;
   is_active: boolean;
   created_at: string;
+}
+
+export interface AwaPlanDraftDetail {
+  id: string;
+  organization_id: string;
+  conversation_id: string | null;
+  source_message_id: string | null;
+  created_by_user_id: string;
+  reviewed_by_user_id: string | null;
+  title: string;
+  ceo_request: string;
+  conversation_context: string;
+  status: "NEEDS_CLARIFICATION" | "PENDING_CEO_APPROVAL" | "APPROVED" | "REJECTED";
+  request_assessment: "valid" | "ambiguous" | "incomplete";
+  planner_mode: string;
+  ai_gateway_connected: boolean;
+  runtime_used: string | null;
+  tool_permission_policy: "strict";
+  auto_execution_enabled: boolean;
+  confidence_score: number;
+  overall_complexity: "low" | "medium" | "high" | "critical";
+  targeted_departments: string[];
+  objectives: string[];
+  constraints: string[];
+  deliverables: string[];
+  missing_information: string[];
+  clarification_questions: string[];
+  sensitive_actions_detected: string[];
+  required_competencies: string[];
+  selected_approved_skills: SelectedApprovedSkillRef[];
+  skill_gaps: string[];
+  created_mission_ids: string[];
+  review_reason: string;
+  reviewed_at: string | null;
+  created_at: string;
+  updated_at: string;
+  analysis: AwaAnalysisPayload;
+}
+
+export interface AwaDraftListResponse {
+  items: AwaPlanDraftDetail[];
+  total: number;
+  counts_by_status: Record<string, number>;
+}
+
+export interface AwaDraftApproveResponse {
+  draft: AwaPlanDraftDetail;
+  created_missions: MissionSummary[];
+  projected_skills_count: number;
+  auto_execution_triggered: boolean;
 }

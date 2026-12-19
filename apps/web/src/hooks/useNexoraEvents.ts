@@ -29,6 +29,9 @@ const TRACKED_EVENTS: NexoraEventType[] = [
   "skill.analyzed",
   "skill.status_changed",
   "skill.distributed",
+  "awa.plan_created",
+  "awa.draft_approved",
+  "awa.draft_rejected",
 ];
 
 const MAX_RECONNECT_ATTEMPTS = 5;

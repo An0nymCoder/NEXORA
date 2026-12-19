@@ -232,9 +232,18 @@ export function AwaWorkspaceView({ userEmail }: AwaWorkspaceViewProps) {
               Bureau d&apos;Awa — Conversations &amp; Planification
             </h1>
           </div>
-          <span className="rounded-full border border-nexora-amber/40 bg-nexora-amber/10 px-3 py-1 font-mono text-[11px] text-nexora-amber">
-            Phase 3 : coordination contrôlée (hors LLM Phase 4)
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/awa/plans"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-nexora-cyan/50 bg-nexora-cyan/10 px-3 py-1.5 font-mono text-xs text-nexora-cyan hover:bg-nexora-cyan/20"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Planification &amp; Brouillons (Phase 4.3)
+            </Link>
+            <span className="rounded-full border border-nexora-amber/40 bg-nexora-amber/10 px-3 py-1 font-mono text-[11px] text-nexora-amber">
+              Phase 3 : coordination contrôlée (hors LLM Phase 4)
+            </span>
+          </div>
         </div>
 
         {error ? (

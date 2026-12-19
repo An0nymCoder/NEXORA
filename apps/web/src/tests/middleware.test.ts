@@ -20,6 +20,7 @@ describe("Private route protection middleware", () => {
       "/agents/456",
       "/audit",
       "/awa",
+      "/awa/plans",
       "/missions",
       "/missions/789",
       "/skills",
