@@ -1,6 +1,19 @@
 from app.database.models.agent import Agent
 from app.database.models.ai_budget import AiBudgetAccount, AiBudgetReservation
 from app.database.models.audit_log import AuditLog
+from app.database.models.collaboration import (
+    AgentActivityEvent,
+    AgentMessage,
+    CollaborationRequest,
+    GovernanceRequest,
+    Orchestration,
+    OrchestrationTask,
+    TaskAssignment,
+    WorkflowDefinition,
+    WorkflowInstance,
+    WorkflowStep,
+    WorkflowTransition,
+)
 from app.database.models.conversation import Conversation, ConversationMessage
 from app.database.models.department import Department
 from app.database.models.event import EventRecord
@@ -36,6 +49,17 @@ __all__ = [
     "Mission",
     "MissionDependency",
     "MissionLog",
+    "Orchestration",
+    "OrchestrationTask",
+    "TaskAssignment",
+    "AgentMessage",
+    "CollaborationRequest",
+    "WorkflowDefinition",
+    "WorkflowInstance",
+    "WorkflowStep",
+    "WorkflowTransition",
+    "GovernanceRequest",
+    "AgentActivityEvent",
     "RuntimeSession",
     "Skill",
     "SkillImportLog",

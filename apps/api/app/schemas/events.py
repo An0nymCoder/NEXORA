@@ -35,6 +35,23 @@ NexoraEventType = Literal[
     "awa.draft_approved",
     "awa.draft_rejected",
     "awa.conversation_turn",
+    "orchestration.created",
+    "orchestration.updated",
+    "task.assigned",
+    "task.reassigned",
+    "task.ready",
+    "task.blocked",
+    "collaboration.requested",
+    "collaboration.accepted",
+    "collaboration.rejected",
+    "agent.message.created",
+    "workflow.created",
+    "workflow.transitioned",
+    "workflow.blocked",
+    "governance.approval_required",
+    "governance.approved",
+    "governance.rejected",
+    "mission.cancelled",
 ]
 
 
