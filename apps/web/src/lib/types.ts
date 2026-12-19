@@ -141,7 +141,24 @@ export type NexoraEventType =
   | "awa.plan_created"
   | "awa.draft_approved"
   | "awa.draft_rejected"
-  | "awa.conversation_turn";
+  | "awa.conversation_turn"
+  | "orchestration.created"
+  | "orchestration.updated"
+  | "task.assigned"
+  | "task.reassigned"
+  | "task.ready"
+  | "task.blocked"
+  | "collaboration.requested"
+  | "collaboration.accepted"
+  | "collaboration.rejected"
+  | "agent.message.created"
+  | "workflow.created"
+  | "workflow.transitioned"
+  | "workflow.blocked"
+  | "governance.approval_required"
+  | "governance.approved"
+  | "governance.rejected"
+  | "mission.cancelled";
 
 export interface EventEnvelope {
   id: string;
@@ -602,4 +619,358 @@ export interface AwaConversationDetailResponse {
   conversation: AwaConversationSummary;
   messages: ConversationMessageItem[];
   drafts: AwaPlanDraftDetail[];
+}
+
+export type OrchestrationStatus =
+  | "ACTIVE"
+  | "READY"
+  | "BLOCKED"
+  | "COMPLETED"
+  | "CANCELLED";
+
+export type Phase5TaskStatus =
+  | "PENDING_ASSIGNMENT"
+  | "ASSIGNED"
+  | "BLOCKED"
+  | "READY"
+  | "AWAITING_APPROVAL"
+  | "CANCELLED"
+  | "IN_PROGRESS"
+  | "COMPLETED"
+  | "FAILED";
+
+export interface OrchestrationTaskItem {
+  id: string;
+  orchestration_id: string;
+  mission_id: string;
+  mission_title: string;
+  mission_status: string;
+  mission_priority: string;
+  status: Phase5TaskStatus;
+  previous_status: string | null;
+  assigned_agent_id: string | null;
+  assigned_agent_slug: string | null;
+  assigned_agent_name: string | null;
+  wave: number;
+  is_parallel: boolean;
+  dependency_ids: string[];
+  external_dependency_ids: string[];
+  blocked_reason: string;
+  requires_ceo_approval: boolean;
+  ready_at: string | null;
+  prepared_at: string | null;
+}
+
+export interface OrchestrationSummary {
+  id: string;
+  organization_id: string;
+  mission_id: string;
+  mission_title: string;
+  mission_status: string;
+  status: OrchestrationStatus;
+  strategy: "dependency_wave";
+  idempotency_key: string | null;
+  created_by_user_id: string | null;
+  task_count: number;
+  ready_count: number;
+  blocked_count: number;
+  pending_assignment_count: number;
+  awaiting_approval_count: number;
+  completed_count: number;
+  cancelled_count: number;
+  failed_count: number;
+  workflow_instance_id: string | null;
+  idempotent_replay: boolean;
+  last_evaluated_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OrchestrationDetail extends OrchestrationSummary {
+  tasks: OrchestrationTaskItem[];
+}
+
+export interface OrchestrationListResponse {
+  items: OrchestrationSummary[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface TaskAssignmentItem {
+  id: string;
+  organization_id: string;
+  mission_id: string;
+  mission_title: string;
+  orchestration_task_id: string | null;
+  agent_id: string;
+  agent_slug: string;
+  agent_name: string;
+  department_id: string;
+  department_slug: string;
+  status: "ACTIVE" | "REASSIGNED" | "CANCELLED";
+  reason: string;
+  assigned_by_user_id: string | null;
+  assigned_by_agent_id: string | null;
+  idempotency_key: string | null;
+  created_at: string;
+  ended_at: string | null;
+}
+
+export interface AssignmentListResponse {
+  items: TaskAssignmentItem[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export type MessageType =
+  | "INFORMATION_REQUEST"
+  | "INFORMATION_RESPONSE"
+  | "COLLABORATION_REQUEST"
+  | "COLLABORATION_RESPONSE"
+  | "TASK_NOTIFICATION"
+  | "DEPENDENCY_NOTIFICATION"
+  | "DELIVERABLE_HANDOFF"
+  | "BLOCKER_REPORT"
+  | "PROGRESS_REPORT"
+  | "APPROVAL_REQUEST"
+  | "APPROVAL_RESPONSE"
+  | "SYSTEM_NOTIFICATION";
+
+export interface AgentMessageItem {
+  id: string;
+  organization_id: string;
+  mission_id: string;
+  subtask_id: string | null;
+  sender_agent_id: string | null;
+  sender_agent_slug: string | null;
+  sender_user_id: string | null;
+  recipient_agent_id: string | null;
+  recipient_agent_slug: string | null;
+  recipient_user_id: string | null;
+  message_type: MessageType;
+  content: string;
+  structured_payload: Record<string, unknown>;
+  status: string;
+  thread_key: string;
+  correlation_id: string | null;
+  reply_to_message_id: string | null;
+  read_at: string | null;
+  idempotency_key: string | null;
+  created_at: string;
+}
+
+export interface MessageListResponse {
+  items: AgentMessageItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  unread_count: number;
+}
+
+export interface ConversationSummary {
+  thread_key: string;
+  mission_id: string | null;
+  message_count: number;
+  last_message_at: string;
+  unread_count: number;
+  last_message: AgentMessageItem | null;
+}
+
+export interface ConversationListResponse {
+  items: ConversationSummary[];
+  total: number;
+}
+
+export interface MessageReadResponse {
+  message: AgentMessageItem;
+  marked_read: boolean;
+}
+
+export interface CollaborationRequestItem {
+  id: string;
+  organization_id: string;
+  mission_id: string;
+  mission_title: string;
+  requester_agent_id: string;
+  requester_agent_slug: string;
+  requester_agent_name: string;
+  target_agent_id: string;
+  target_agent_slug: string;
+  target_agent_name: string;
+  request_message_id: string | null;
+  response_message_id: string | null;
+  status: "PENDING" | "ACCEPTED" | "REJECTED" | "CANCELLED" | "EXPIRED";
+  approval_status: "NOT_REQUIRED" | "PENDING" | "APPROVED" | "REJECTED";
+  requires_ceo_approval: boolean;
+  scope: string;
+  requested_by_user_id: string | null;
+  decided_by_user_id: string | null;
+  decision_reason: string;
+  governance_request_id: string | null;
+  responded_at: string | null;
+  expires_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CollaborationListResponse {
+  items: CollaborationRequestItem[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface WorkflowStepItem {
+  id: string;
+  workflow_instance_id: string;
+  mission_id: string;
+  mission_title: string;
+  orchestration_task_id: string | null;
+  step_key: string;
+  sequence: number;
+  wave: number;
+  is_parallel: boolean;
+  status: Phase5TaskStatus;
+  depends_on_step_ids: string[];
+  assigned_agent_slug: string | null;
+}
+
+export interface WorkflowTransitionItem {
+  id: string;
+  workflow_instance_id: string;
+  workflow_step_id: string | null;
+  from_status: string;
+  to_status: string;
+  trigger: string;
+  reason: string;
+  actor_user_id: string | null;
+  idempotency_key: string | null;
+  details: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface WorkflowSummary {
+  id: string;
+  organization_id: string;
+  definition_id: string;
+  mission_id: string;
+  mission_title: string;
+  orchestration_id: string;
+  name: string;
+  strategy: string;
+  version: number;
+  status: OrchestrationStatus;
+  current_wave: number;
+  step_count: number;
+  ready_steps: number;
+  blocked_steps: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WorkflowDetail extends WorkflowSummary {
+  steps: WorkflowStepItem[];
+  transitions: WorkflowTransitionItem[];
+}
+
+export interface WorkflowListResponse {
+  items: WorkflowSummary[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface WorkflowStepTransitionResponse {
+  workflow: WorkflowDetail;
+  transition: WorkflowTransitionItem;
+}
+
+export interface GovernanceRequestItem {
+  id: string;
+  organization_id: string;
+  mission_id: string | null;
+  mission_title: string | null;
+  collaboration_request_id: string | null;
+  request_type: string;
+  status: "PENDING" | "APPROVED" | "REJECTED" | "CANCELLED";
+  requested_by_user_id: string | null;
+  requested_by_agent_id: string | null;
+  decided_by_user_id: string | null;
+  payload: Record<string, unknown>;
+  reason: string;
+  decision_reason: string;
+  idempotency_key: string | null;
+  decided_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GovernanceListResponse {
+  items: GovernanceRequestItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  counts_by_status: Record<string, number>;
+}
+
+export interface GovernanceDecisionResponse {
+  request: GovernanceRequestItem;
+  collaboration_status: string | null;
+}
+
+export interface MissionActionResponse {
+  mission_id: string;
+  previous_status: string;
+  new_status: string;
+  governance_request: GovernanceRequestItem | null;
+}
+
+export interface SupervisionOverview {
+  organization_id: string;
+  missions_total: number;
+  missions_by_status: Record<string, number>;
+  missions_preparing: number;
+  missions_awaiting_validation: number;
+  missions_blocked: number;
+  missions_ready_for_execution: number;
+  orchestrations_total: number;
+  orchestrations_by_status: Record<string, number>;
+  workflows_total: number;
+  workflows_by_status: Record<string, number>;
+  active_assignments: number;
+  enabled_leads: number;
+  disabled_specialists: number;
+  pending_collaborations: number;
+  pending_governance_requests: number;
+  recent_events: EventEnvelope[];
+  counts_by_status_meta: Record<string, unknown>;
+}
+
+export interface AgentSupervisionItem {
+  id: string;
+  slug: string;
+  display_name: string;
+  role_title: string;
+  department_id: string;
+  department_slug: string;
+  department_name: string;
+  is_lead: boolean;
+  is_enabled: boolean;
+  phase: number;
+  declared_availability: string;
+  responsibilities: string[];
+  assigned_missions_count: number;
+  active_assignments_count: number;
+  pending_incoming_requests: number;
+  unread_messages_count: number;
+  recent_activity: Array<Record<string, unknown>>;
+}
+
+export interface SupervisionAgentsResponse {
+  active_leads: AgentSupervisionItem[];
+  disabled_specialists_count: number;
+  disabled_specialists_enabled_count: number;
+  note: string;
 }

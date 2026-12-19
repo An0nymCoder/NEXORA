@@ -4,13 +4,17 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
 import {
+  Activity,
   Building2,
   ClipboardList,
   FileSearch,
+  GitBranch,
   LayoutDashboard,
   LogOut,
   MessageSquareCode,
+  Network,
   Radio,
+  Scale,
   ShieldCheck,
   Sparkles,
   UserCheck,
@@ -68,6 +72,10 @@ export function AppShell({ children, userEmail, sseStatus, onReconnectSse }: App
     { href: "/awa", label: "Awa", icon: MessageSquareCode },
     { href: "/awa/plans", label: "Planification", icon: Sparkles },
     { href: "/missions", label: "Missions", icon: ClipboardList },
+    { href: "/supervision", label: "Supervision", icon: Activity },
+    { href: "/collaboration", label: "Collaboration", icon: Network },
+    { href: "/workflows", label: "Workflows", icon: GitBranch },
+    { href: "/governance", label: "Gouvernance", icon: Scale },
     { href: "/skills", label: "Skills", icon: ShieldCheck },
     { href: "/organization", label: "Organisation", icon: Building2 },
     { href: "/audit", label: "Audit", icon: FileSearch },
@@ -81,7 +89,7 @@ export function AppShell({ children, userEmail, sseStatus, onReconnectSse }: App
       <header className="sticky top-0 z-20 border-b border-nexora-border bg-nexora-bg/85 backdrop-blur-md">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3 sm:px-6">
           <Link href="/dashboard" className="focus:outline-none">
-            <BrandLogo subtitle="Phase 2 · Organisation, Gouvernance & SSE" />
+            <BrandLogo subtitle="Phase 5 · Collaboration, Orchestration & Gouvernance" />
           </Link>
 
           <nav className="flex flex-wrap items-center gap-2">

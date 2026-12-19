@@ -12,6 +12,10 @@ const PROTECTED_PREFIXES = [
   "/audit",
   "/awa",
   "/missions",
+  "/supervision",
+  "/collaboration",
+  "/workflows",
+  "/governance",
   "/skills",
 ];
 
@@ -50,6 +54,10 @@ export const config = {
     "/audit/:path*",
     "/awa/:path*",
     "/missions/:path*",
+    "/supervision/:path*",
+    "/collaboration/:path*",
+    "/workflows/:path*",
+    "/governance/:path*",
     "/skills/:path*",
   ],
 };
