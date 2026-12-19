@@ -9,7 +9,7 @@ Demande CEO (langage naturel)
   -> POST /api/v1/awa/analyze
   -> AwaPlanningService
        ├─ Récupère uniquement les skills APPROVED & intègres (SHA-256 vérifié)
-       ├─ Exécute PlannerPort (AwaIntelligentPlanner ou AntigravityAwaPlanner)
+       ├─ Exécute PlannerPort (AwaIntelligentPlanner ou LlmGatewayAwaPlanner)
        ├─ Persiste AwaPlanDraft (awa_plan_drafts) avec auto_execution_enabled = false
        └─ Émet audit_logs + SSE (awa.plan_created)
   -> Présentation au CEO (/awa/plans)
@@ -30,7 +30,6 @@ Demande CEO (langage naturel)
   - la décomposition en missions (rattachées aux seuls 5 responsables de Phase 1 : `awa`, `moussa`, `fatou`, `aminata`, `cheikh`), sous-tâches et dépendances DAG validées sans cycle ;
   - l'estimation de complexité (`low`, `medium`, `high`, `critical`) et d'effort ;
   - la sélection exclusive de skills `APPROVED` (`select_approved_skills_for_domain`) et le signalement transparent des manques (`skill_gaps`).
-- [`AntigravityAwaPlanner`](../../apps/api/app/modules/orchestration/awa_planner.py) prépare le futur branchement sur `AgentRuntimePort` avec workspace isolé, `--sandbox`, `tool_permission="strict"`, `--no-server`, `--disable-slash-commands`, schéma JSON strict et filtrage backend des slugs non `APPROVED`. En Phase 4.3, aucun appel réel `agy -p` n'est déclenché.
 
 ## 3. Persistance, RBAC et sécurité
 

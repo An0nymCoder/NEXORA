@@ -37,3 +37,10 @@
   - Phase 3 : `conversation.message_created`, `mission.created`, `mission.updated`, `mission.status_changed`, `mission.delegated`, `mission.report_generated`.
   - Phase 4 : `runtime.*`, `skill.imported`, `skill.analyzed`, `skill.status_changed`, `skill.distributed`, `awa.plan_created`, `awa.draft_approved`, `awa.draft_rejected`, `awa.conversation_turn`.
 - Reprise après déconnexion via `Last-Event-ID` et `GET /api/v1/events`.
+
+## 4. Phase 4.5 — Conventions complémentaires
+
+- **Contrôle d'accès conversation** : `POST /api/v1/awa/analyze` avec `conversation_id` renvoie `404` (corps identique) si la conversation n'existe pas, appartient à un tiers ou à une autre organisation.
+- **Codes budgétaires** (`POST /awa/conversations`, `POST /awa/conversations/{id}/messages`) : `429` budget USD ou limite de tokens atteints ; `409` budget USD actif sans tarification fiable pour le modèle ; `403` override fournisseur/modèle/effort non autorisé ; `502/503/504` erreurs fournisseur (la réservation est alors libérée).
+- **`GET /awa/llm/status`** : ajoute `monthly_token_limit`, `budget_protection` (`disabled|usd|tokens|usd+tokens`), `client_override_allowed` et `monthly_usage` (`period_month`, `total_tokens`, `reserved_tokens`, `reserved_usd`, `estimated_cost_usd` — `null` si indisponible —, `cost_status` ∈ `no_usage|local_free|known|estimated|partial|unavailable`, `unknown_cost_calls`).
+- **Brouillons** : les sous-tâches portent `depends_on_mission_indices` (missions principales externes) en plus de `depends_on_indices` (frères). `POST /awa/drafts/{id}/approve` renvoie `409` pour un graphe incohérent, sans créer de mission.

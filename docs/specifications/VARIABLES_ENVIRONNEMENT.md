@@ -34,6 +34,14 @@ Toutes les variables sont regroupées dans `.env.example` avec des valeurs local
 | `AI_PLANNER_TIMEOUT_SECONDS` | Phase 4.4 | `60` | Délai maximal d'attente par appel LLM d'Awa |
 | `AI_PLANNER_RETRY_ATTEMPTS` | Phase 4.4 | `2` | Nombre maximal de tentatives de récupération JSON/réseau |
 | `AI_MAX_CONVERSATION_TURNS` | Phase 4.4 | `12` | Plafond de tours par conversation Awa |
+| `AI_MONTHLY_BUDGET_USD` | Phase 4.5 | `0` | Budget mensuel USD par organisation (`0` = désactivé). Exige une tarification dans `AI_MODEL_PRICING_JSON` (ou Ollama local), sinon l'appel est refusé |
+| `AI_MONTHLY_TOKEN_LIMIT` | Phase 4.5 | `0` | Plafond mensuel de tokens par organisation (`0` = désactivé), vérifié atomiquement dans PostgreSQL |
+| `AI_RESERVATION_TTL_SECONDS` | Phase 4.5 | `180` | Durée de vie d'une réservation avant récupération automatique (30–3600) |
+| `AI_DEFAULT_RESERVATION_TOKENS` | Phase 4.5 | `4096` | Enveloppe de tokens réservée par appel LLM |
+| `AI_MODEL_PRICING_JSON` | Phase 4.5 | `{}` | Tarifs explicites `{"provider:model":{"input_per_1m_usd":x,"output_per_1m_usd":y}}`. Aucun prix n'est jamais inventé ; absent = coût indisponible |
+| `AWA_ALLOW_CLIENT_PROVIDER_OVERRIDE` | Phase 4.5 | `false` | Autorise (restrictivement) les overrides client provider/model/effort |
+| `AWA_ALLOWED_ANTIGRAVITY_MODELS` / `AWA_ALLOWED_OLLAMA_MODELS` | Phase 4.5 | liste interne | Modèles acceptables en override (JSON ou CSV) |
+| `OLLAMA_PLANNING_ENABLED` | Phase 4.5 | `false` | Active la planification Awa via Ollama lorsqu'il n'est pas le fournisseur configuré |
 | `ANTIGRAVITY_PLANNING_ENABLED` | Phase 4.4 | `false` | Autorise uniquement les appels LLM pour la planification conversationnelle |
 | `OLLAMA_BASE_URL` | Optionnel | `http://127.0.0.1:11434` | URL de l'adaptateur local Ollama |
 | `OLLAMA_DEFAULT_MODEL` | Optionnel | `llama3.2` | Modèle par défaut pour l'adaptateur Ollama |
@@ -51,3 +59,5 @@ Toutes les variables sont regroupées dans `.env.example` avec des valeurs local
 | `LOCAL_RUNTIME_ENABLED` | Oui | `false` | Active la passerelle Local Runtime (Phase 6) |
 
 > **Règle de sécurité :** aucune variable préfixée par `NEXT_PUBLIC_` ne doit contenir de secret, jeton ou clé API.
+
+> **Lint Ruff (AUD-08)** : les 8 erreurs E501 préexistantes des migrations 0001–0003 sont traitées par une dérogation `per-file-ignores` limitée à E501 et à ces trois fichiers (`apps/api/pyproject.toml`). Les migrations déjà appliquées sont immuables ; le code applicatif et les migrations 0004+ restent soumis à la règle des 100 colonnes.
