@@ -99,11 +99,15 @@ class AwaLlmStatusResponse(BaseModel):
     provider: str
     model: str
     effort: str
+    default_provider: str = "antigravity"
+    default_model: str = "gemini-4-hydrogen-low"
     planning_llm_enabled: bool
     mission_runtime_enabled: bool
     retry_attempts: int
     timeout_seconds: int
     max_conversation_turns: int
+    monthly_budget_usd: float = 0.0
+    monthly_usage: dict[str, Any] = Field(default_factory=dict)
     available_providers: list[str]
 
 

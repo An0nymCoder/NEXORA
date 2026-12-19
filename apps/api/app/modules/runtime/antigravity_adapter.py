@@ -108,9 +108,23 @@ class AntigravityRuntimeAdapter(AgentRuntimePort):
                 f"Antigravity binary '{self.binary_path}' is not executable."
             )
 
+    def _prune_terminal_sessions(self, max_kept: int = 100) -> None:
+        if len(self._sessions) <= max_kept:
+            return
+        terminal = {"completed", "failed", "interrupted", "timed_out"}
+        to_remove = [
+            sid
+            for sid, tracked in self._sessions.items()
+            if tracked.status in terminal
+        ]
+        excess = len(self._sessions) - max_kept
+        for sid in to_remove[:excess]:
+            self._sessions.pop(sid, None)
+
     async def start_session(self, request: RuntimeInstructionRequest) -> RuntimeSessionHandle:
         if request.session_id in self._sessions:
             raise ValueError(f"Runtime session '{request.session_id}' already exists.")
+        self._prune_terminal_sessions()
 
         self._verify_binary_ready()
         argv = build_antigravity_cli_args(

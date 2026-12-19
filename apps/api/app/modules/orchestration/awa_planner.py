@@ -623,6 +623,30 @@ def _validate_plan_dag(missions: list[PlannedMissionDraft]) -> None:
     for idx in by_idx:
         dfs(idx)
 
+    for m in missions:
+        if m.subtasks:
+            _validate_plan_dag(m.subtasks)
+
+
+def topological_order_drafts(missions: list[PlannedMissionDraft]) -> list[PlannedMissionDraft]:
+    """Return mission drafts ordered so every dependency precedes its dependents."""
+    _validate_plan_dag(missions)
+    by_idx = {m.ref_index: m for m in missions}
+    visited: set[int] = set()
+    ordered: list[PlannedMissionDraft] = []
+
+    def visit(idx: int) -> None:
+        if idx in visited:
+            return
+        for dep in by_idx[idx].depends_on_indices:
+            visit(dep)
+        visited.add(idx)
+        ordered.append(by_idx[idx])
+
+    for m in missions:
+        visit(m.ref_index)
+    return ordered
+
 
 def select_approved_skills_for_domain(
     *,

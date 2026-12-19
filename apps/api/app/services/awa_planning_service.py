@@ -22,7 +22,10 @@ from app.modules.ai_gateway import (
     build_planning_gateway,
 )
 from app.modules.events.event_manager import persist_event, publish_event_to_redis
-from app.modules.orchestration.awa_planner import AwaIntelligentPlanner
+from app.modules.orchestration.awa_planner import (
+    AwaIntelligentPlanner,
+    topological_order_drafts,
+)
 from app.modules.orchestration.llm_planner import LlmGatewayAwaPlanner, classify_turn_type
 from app.modules.orchestration.planner import (
     ApprovedSkillCandidate,
@@ -456,7 +459,8 @@ class AwaPlanningService:
         created_all: list[MissionSummary] = []
         projected_count = 0
 
-        for m_draft in analysis.proposed_missions:
+        ordered_missions = topological_order_drafts(analysis.proposed_missions)
+        for m_draft in ordered_missions:
             dep_ids = [
                 created_by_ref[idx].id
                 for idx in m_draft.depends_on_indices
@@ -486,6 +490,7 @@ class AwaPlanningService:
             created_by_ref[m_draft.ref_index] = created
             created_all.append(created)
 
+            parent_skill_ids = {s.skill_id for s in m_draft.selected_skills}
             if payload.project_skills_to_workspaces and m_draft.selected_skills:
                 skill_ids = [s.skill_id for s in m_draft.selected_skills]
                 projected = await skill_svc.distribute_to_mission(
@@ -496,7 +501,13 @@ class AwaPlanningService:
                 )
                 projected_count += len(projected)
 
-            for sub in m_draft.subtasks:
+            sub_by_ref: dict[int, MissionSummary] = {}
+            for sub in topological_order_drafts(m_draft.subtasks):
+                sub_dep_ids = [
+                    sub_by_ref[idx].id
+                    for idx in sub.depends_on_indices
+                    if idx in sub_by_ref
+                ]
                 created_sub = await mission_svc.create_mission(
                     payload=MissionCreateRequest(
                         title=sub.title,
@@ -512,13 +523,28 @@ class AwaPlanningService:
                         requires_ceo_approval=sub.requires_ceo_approval,
                         parent_mission_id=created.id,
                         conversation_id=draft.conversation_id,
+                        depends_on_mission_ids=sub_dep_ids,
                     ),
                     actor=actor,
                     ip_address=ip_address,
                     delegating_agent=awa,
                     source_message_id=draft.source_message_id,
                 )
+                sub_by_ref[sub.ref_index] = created_sub
                 created_all.append(created_sub)
+                distinct_sub_skills = [
+                    s.skill_id for s in sub.selected_skills if s.skill_id not in parent_skill_ids
+                ]
+                if payload.project_skills_to_workspaces and distinct_sub_skills:
+                    sub_projected = await skill_svc.distribute_to_mission(
+                        mission_id=created_sub.id,
+                        skill_ids=distinct_sub_skills,
+                        rationale=(
+                            f"Validation CEO sous-tâche '{sub.title}' (brouillon '{draft.title}')"
+                        ),
+                        actor=actor,
+                    )
+                    projected_count += len(sub_projected)
 
         updated_analysis = dict(draft.analysis_payload)
         updated_analysis["dispatched"] = True
@@ -650,17 +676,25 @@ class AwaPlanningService:
         await publish_event_to_redis(ev, self.settings)
         return self._serialize_draft(draft)
 
-    def get_llm_status(self) -> AwaLlmStatusResponse:
-        """Return configured AI Gateway provider/model and safety locks without calling LLM."""
+    async def get_llm_status(self) -> AwaLlmStatusResponse:
+        """Return configured AI Gateway provider/model, DB usage, and safety locks."""
+        org = await self.org_repo.get_organization_by_slug("nexora")
+        usage_summary: dict[str, int | float] = {}
+        if org is not None:
+            usage_summary = await self.drafts.get_monthly_usage_summary(org.id)
         return AwaLlmStatusResponse(
             provider=self.settings.AWA_PLANNER_PROVIDER,
             model=self.settings.AWA_PLANNER_MODEL,
             effort=self.settings.AWA_PLANNER_EFFORT,
+            default_provider=self.settings.AI_DEFAULT_PROVIDER,
+            default_model=self.settings.AI_DEFAULT_MODEL,
             planning_llm_enabled=self.settings.ANTIGRAVITY_PLANNING_ENABLED,
             mission_runtime_enabled=self.settings.ANTIGRAVITY_RUNTIME_ENABLED,
             retry_attempts=self.settings.AI_PLANNER_RETRY_ATTEMPTS,
             timeout_seconds=self.settings.AI_PLANNER_TIMEOUT_SECONDS,
             max_conversation_turns=self.settings.AI_MAX_CONVERSATION_TURNS,
+            monthly_budget_usd=self.settings.AI_MONTHLY_BUDGET_USD,
+            monthly_usage=usage_summary,
             available_providers=sorted(_SUPPORTED_PROVIDERS),
         )
 
@@ -811,6 +845,33 @@ class AwaPlanningService:
             payload.model
             or str((conv.planning_context or {}).get("model") or self.settings.AWA_PLANNER_MODEL)
         ).strip()
+
+        if self.settings.AI_MONTHLY_BUDGET_USD > 0:
+            usage_summary = await self.drafts.get_monthly_usage_summary(org_id)
+            spent = float(usage_summary.get("estimated_cost_usd") or 0.0)
+            if spent >= self.settings.AI_MONTHLY_BUDGET_USD:
+                await self.audit.record(
+                    actor_user_id=owner.id,
+                    actor_type="user",
+                    action="awa.llm.budget_exceeded",
+                    target_type="conversation",
+                    target_id=str(conv.id),
+                    status="denied",
+                    correlation_id=correlation_id_ctx.get(),
+                    ip_address=ip_address,
+                    details={
+                        "spent_usd": spent,
+                        "monthly_budget_usd": self.settings.AI_MONTHLY_BUDGET_USD,
+                    },
+                )
+                await self.session.commit()
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=(
+                        f"Budget mensuel AI Gateway atteint ({spent:.2f} USD / "
+                        f"{self.settings.AI_MONTHLY_BUDGET_USD:.2f} USD)."
+                    ),
+                )
 
         corr_id = correlation_id_ctx.get()
         ceo_text = payload.content.strip()

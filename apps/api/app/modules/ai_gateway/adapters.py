@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import time
 import uuid
 from pathlib import Path
@@ -119,6 +120,7 @@ class AntigravityGatewayAdapter(LlmGatewayPort):
             )
 
         ws_path = request.workspace_path
+        ephemeral_ws_root: Path | None = None
         if ws_path is None:
             ws = self.workspace_manager.prepare_workspace(
                 mission_id=uuid.uuid4(),
@@ -133,8 +135,28 @@ class AntigravityGatewayAdapter(LlmGatewayPort):
                 approved_skill_names=[],
             )
             ws_path = ws.root_dir
+            ephemeral_ws_root = ws.root_dir
 
         max_attempts = 1 + max(0, request.retry_attempts)
+        try:
+            return await self._run_gateway_attempts(
+                request=request,
+                ws_path=ws_path,
+                max_attempts=max_attempts,
+                identity_simulated=identity.is_simulated,
+            )
+        finally:
+            if ephemeral_ws_root is not None:
+                shutil.rmtree(ephemeral_ws_root, ignore_errors=True)
+
+    async def _run_gateway_attempts(
+        self,
+        *,
+        request: GatewayRequest,
+        ws_path: Path,
+        max_attempts: int,
+        identity_simulated: bool,
+    ) -> GatewayResponse:
         last_error: GatewayError | None = None
         repair_hint = ""
 
@@ -223,7 +245,7 @@ class AntigravityGatewayAdapter(LlmGatewayPort):
             return GatewayResponse(
                 provider=self.provider_id,
                 model=request.model,
-                is_simulated=result.is_simulated or identity.is_simulated,
+                is_simulated=result.is_simulated or identity_simulated,
                 raw_text=result.response_text,
                 structured_output=structured,
                 external_conversation_id=result.external_session_id,

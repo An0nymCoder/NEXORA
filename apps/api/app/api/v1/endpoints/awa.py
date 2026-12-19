@@ -41,7 +41,7 @@ async def get_awa_llm_status(
 ) -> AwaLlmStatusResponse:
     """Inspect configured AI Gateway provider/model and safety flags without calling LLM."""
     service = AwaPlanningService(session=session, settings=settings)
-    return service.get_llm_status()
+    return await service.get_llm_status()
 
 
 @router.get("/conversations", response_model=list[AwaConversationSummary])

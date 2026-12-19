@@ -16,8 +16,9 @@ from app.core.config import Settings, get_settings
 from app.core.security import create_access_token, hash_password
 from app.database.models.agent import Agent
 from app.database.models.audit_log import AuditLog
+from app.database.models.mission import MissionDependency
 from app.database.models.runtime_session import RuntimeSession
-from app.database.models.skill import Skill
+from app.database.models.skill import MissionSkillSelection, Skill
 from app.database.session import close_db_engine, get_session_factory, init_db_engine
 from app.main import create_app
 from app.modules.ai_gateway import (
@@ -935,3 +936,292 @@ def test_phase4_4_1_gemini_hydrogen_config_cli_flags_and_non_recursive_schema(
         "WebDev_API_agy"
     ]
     assert any("Unapproved_Fake_agy" in g for g in res.skill_gaps)
+
+
+@pytest.mark.asyncio
+async def test_phase4_finalization_topological_approve_subtask_skills_budget_and_cleanup(
+    api_client: AsyncClient,
+    configured_test_env: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify topological approval, subtask skill projection, budget guard, and cleanup."""
+    from app.modules.orchestration.awa_planner import topological_order_drafts
+    from app.modules.orchestration.planner import PlannedMissionDraft, SelectedApprovedSkillRef
+
+    # 1. Verify AntigravityGatewayAdapter cleans up ephemeral workspace root in finally
+    ws_manager = MissionWorkspaceManager(tmp_path / "ephemeral_ws")
+
+    async def failing_exec(*_argv: str, **_kwargs: Any) -> _FakeProc:
+        return _FakeProc([], [b"Terminal sandbox unavailable\n"], rc=1)
+
+    rt_adapter = AntigravityRuntimeAdapter(
+        workspaces_root=tmp_path / "ephemeral_ws",
+        subprocess_exec=failing_exec,
+        require_existing_binary=False,
+    )
+    gw = AntigravityGatewayAdapter(
+        runtime=rt_adapter,
+        workspace_manager=ws_manager,
+        allow_real_calls=True,
+    )
+    with pytest.raises(GatewayUnavailableError):
+        await gw.generate_structured(
+            GatewayRequest(
+                provider="antigravity",
+                model="gemini-4-hydrogen-low",
+                system_prompt="Awa",
+                messages=[GatewayMessage(role="user", content="Plan test")],
+                retry_attempts=0,
+            )
+        )
+    # Ephemeral mission workspace directory must be cleaned up automatically
+    awa_ws_root = tmp_path / "ephemeral_ws" / "awa"
+    remaining_dirs = list(awa_ws_root.iterdir()) if awa_ws_root.exists() else []
+    assert remaining_dirs == []
+
+    # 2. Verify AntigravityRuntimeAdapter bounds tracked terminal sessions
+    for _ in range(105):
+        sid = uuid.uuid4()
+        from app.schemas.runtime import RuntimeExecutionResult, RuntimeIdentity
+
+        ws_d = (tmp_path / "ephemeral_ws" / "awa" / str(sid))
+        (ws_d / "work").mkdir(parents=True, exist_ok=True)
+        rt_req = RuntimeInstructionRequest(
+            session_id=sid,
+            prompt="hello",
+            agent_slug="awa",
+            workspace_path=ws_d,
+            model_name="gemini-4-hydrogen-low",
+        )
+        h = await rt_adapter.start_session(rt_req)
+        tracked = rt_adapter._sessions[h.session_id]
+        tracked.status = "completed"
+        if tracked.result_future and not tracked.result_future.done():
+            tracked.result_future.set_result(
+                RuntimeExecutionResult(
+                    session_id=sid,
+                    identity=RuntimeIdentity(
+                        runtime_name="Google Antigravity CLI",
+                        adapter_kind="antigravity_cli",
+                        binary_path=str(AUTHORIZED_ANTIGRAVITY_BINARY),
+                        is_simulated=False,
+                    ),
+                    status="completed",
+                )
+            )
+    assert len(rt_adapter._sessions) <= 101
+
+    # 3. Verify topological_order_drafts & approve_draft with out-of-order dependencies
+    q_root = tmp_path / "q_skills"
+    ext_root = tmp_path / "ext_skills"
+    q_dir, q_sha, q_inv = _seed_skill_dir(
+        q_root, "WebDev_API_agy", "---\nname: WebDev_API_agy\ndescription: API\n---\n# API\n"
+    )
+    ext_dir, _, _ = _seed_skill_dir(
+        ext_root, "WebDev_API_agy", "---\nname: WebDev_API_agy\ndescription: API\n---\n# API\n"
+    )
+
+    monkeypatch.setenv("SKILLS_QUARANTINE_ROOT", str(q_root))
+    monkeypatch.setenv("NEXORA_WORKSPACES_ROOT", str(tmp_path / "mission_ws"))
+    get_settings.cache_clear()
+
+    async with get_session_factory()() as session:
+        org = await OrganizationRepository(session).get_organization_by_slug("nexora")
+        assert org is not None
+        sk = (
+            await session.execute(select(Skill).where(Skill.slug == "WebDev_API_agy"))
+        ).scalar_one_or_none()
+        if sk is None:
+            sk = Skill(
+                organization_id=org.id,
+                slug="WebDev_API_agy",
+                name="WebDev_API_agy",
+                domain="development",
+                category="Developpement-Web",
+                description="API",
+                source_path=str(ext_dir),
+                quarantine_path=str(q_dir),
+                sha256_digest=q_sha,
+                source_modified_detected=False,
+                status="APPROVED",
+                risk_level="low",
+                score_total=95,
+                file_inventory=q_inv,
+                compatible_departments=["development"],
+                instructions_markdown="# API\n",
+            )
+            session.add(sk)
+        else:
+            sk.quarantine_path = str(q_dir)
+            sk.sha256_digest = q_sha
+            sk.source_modified_detected = False
+            sk.status = "APPROVED"
+            sk.file_inventory = q_inv
+        await session.commit()
+        await session.refresh(sk)
+        approved_skill_id = sk.id
+
+    # Out-of-order missions: ref_index=0 depends on ref_index=1!
+    m1 = PlannedMissionDraft(
+        ref_index=1,
+        title="Backend API Fondation",
+        description="API base",
+        objective="Construire socle",
+        department_slug="development",
+        assigned_agent_slug="moussa",
+        expected_result="API prête",
+        expected_deliverables=["Code API"],
+        acceptance_criteria=["Tests OK"],
+        depends_on_indices=[],
+    )
+    m0 = PlannedMissionDraft(
+        ref_index=0,
+        title="Vidéo Démo Produit",
+        description="Vidéo après API",
+        objective="Produire teaser",
+        department_slug="audiovisual",
+        assigned_agent_slug="fatou",
+        expected_result="MP4",
+        expected_deliverables=["Teaser MP4"],
+        acceptance_criteria=["CEO OK"],
+        depends_on_indices=[1],
+        subtasks=[
+            PlannedMissionDraft(
+                ref_index=0,
+                title="Sous-tâche API Captures",
+                description="Captures API",
+                objective="Capturer endpoints",
+                department_slug="development",
+                assigned_agent_slug="moussa",
+                expected_result="Captures PNG",
+                expected_deliverables=["PNG"],
+                acceptance_criteria=["Clair"],
+                selected_skills=[
+                    SelectedApprovedSkillRef(
+                        skill_id=approved_skill_id,
+                        slug="WebDev_API_agy",
+                        name="WebDev_API_agy",
+                        domain="development",
+                        category="Developpement-Web",
+                        score_total=95,
+                        sha256_digest=q_sha,
+                    )
+                ],
+            )
+        ],
+    )
+    ordered = topological_order_drafts([m0, m1])
+    assert [m.ref_index for m in ordered] == [1, 0]
+
+    ceo_token = await _login_ceo(api_client, configured_test_env)
+    ceo_headers = {"Authorization": f"Bearer {ceo_token}"}
+
+    # Insert draft directly with out-of-order missions & approve via API
+    from app.database.models.plan_draft import AwaPlanDraft
+    from app.modules.orchestration.planner import AwaAnalysisResult
+
+    async with get_session_factory()() as session:
+        org = await OrganizationRepository(session).get_organization_by_slug("nexora")
+        ceo_user = await UserRepository(session).get_by_email(configured_test_env["CEO_EMAIL"])
+        assert org is not None and ceo_user is not None
+        analysis = AwaAnalysisResult(
+            planner_mode="antigravity_llm",
+            ai_gateway_connected=True,
+            provider_name="antigravity",
+            model_name="gemini-4-hydrogen-low",
+            request_assessment="valid",
+            detected_intent="awa_plan:development+audiovisual",
+            summary_reply="Plan hors-ordre test.",
+            targeted_departments=["development", "audiovisual"],
+            missing_information=[],
+            sensitive_actions_detected=[],
+            usage_stats={
+                "input_tokens": 50,
+                "output_tokens": 25,
+                "total_tokens": 75,
+                "estimated_cost_usd": 1.5,
+            },
+            selected_approved_skills=[],
+            proposed_missions=[m0, m1],
+        )
+        draft = AwaPlanDraft(
+            organization_id=org.id,
+            created_by_user_id=ceo_user.id,
+            title="Test Topologique + Subtask Skill",
+            ceo_request="Créer API puis vidéo",
+            conversation_context="",
+            status="PENDING_CEO_APPROVAL",
+            request_assessment="valid",
+            planner_mode="antigravity_llm",
+            provider_name="antigravity",
+            model_name="gemini-4-hydrogen-low",
+            usage_stats={
+                "input_tokens": 50,
+                "output_tokens": 25,
+                "total_tokens": 75,
+                "estimated_cost_usd": 1.5,
+            },
+            ai_gateway_connected=True,
+            runtime_used="antigravity:gemini-4-hydrogen-low",
+            tool_permission_policy="strict",
+            auto_execution_enabled=False,
+            confidence_score=0.95,
+            overall_complexity="medium",
+            analysis_payload=analysis.model_dump(mode="json"),
+        )
+        session.add(draft)
+        await session.commit()
+        draft_id = draft.id
+
+    app_resp = await api_client.post(
+        f"/api/v1/awa/drafts/{draft_id}/approve",
+        headers=ceo_headers,
+        json={"reason": "Validation topologique CEO", "project_skills_to_workspaces": True},
+    )
+    assert app_resp.status_code == 200
+    app_data = app_resp.json()
+    assert app_data["projected_skills_count"] == 1
+    assert len(app_data["created_missions"]) == 3
+
+    async with get_session_factory()() as session:
+        created_ids = [uuid.UUID(m["id"]) for m in app_data["created_missions"]]
+        deps = (
+            await session.execute(
+                select(MissionDependency).where(MissionDependency.mission_id.in_(created_ids))
+            )
+        ).scalars().all()
+        assert len(deps) == 1
+        sub_sel = (
+            await session.execute(
+                select(MissionSkillSelection).where(
+                    MissionSkillSelection.skill_id == approved_skill_id,
+                    MissionSkillSelection.mission_id.in_(created_ids),
+                )
+            )
+        ).scalars().all()
+        assert len(sub_sel) == 1
+
+    # 4. Verify /api/v1/awa/llm/status exposes monthly_usage & budget guard blocks >= budget
+    st_resp = await api_client.get("/api/v1/awa/llm/status", headers=ceo_headers)
+    assert st_resp.status_code == 200
+    st = st_resp.json()
+    assert st["monthly_usage"]["total_tokens"] >= 75
+    assert st["monthly_usage"]["estimated_cost_usd"] >= 1.5
+
+    monkeypatch.setenv("AI_MONTHLY_BUDGET_USD", "1.0")
+    get_settings.cache_clear()
+    gw_ctrl = _ControlledConversationalGateway()
+    live_app = api_client._transport.app  # type: ignore[attr-defined]
+    live_app.dependency_overrides[get_awa_llm_gateway] = lambda: gw_ctrl
+    try:
+        budget_resp = await api_client.post(
+            "/api/v1/awa/conversations",
+            headers=ceo_headers,
+            json={"title": "Test Budget Guard", "initial_message": "Créer une plateforme."},
+        )
+        assert budget_resp.status_code == 429
+    finally:
+        live_app.dependency_overrides.clear()
+        monkeypatch.setenv("AI_MONTHLY_BUDGET_USD", "0")
+        get_settings.cache_clear()
