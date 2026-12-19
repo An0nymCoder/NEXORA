@@ -28,6 +28,8 @@ Toutes les variables sont regroupées dans `.env.example` avec des valeurs local
 | `STORAGE_BACKEND` | Phase 3+ | `minio` | Adaptateur stockage (`minio`, `s3`, `local_dev`) |
 | `AI_DEFAULT_PROVIDER` | Phase 3+ | `ollama` | Fournisseur IA actif par défaut |
 | `EXTERNAL_SKILLS_ROOT` | Phase 4 | `/home/an0nymcoder/Documents/Skills` | Emplacement externe du catalogue de skills Antigravity |
+| `SKILLS_ALLOWLIST_PATH` | Phase 4.2 | `skills/registry/allowlist.json` | Chemin vers la liste blanche des 77 skills autorisés |
+| `SKILLS_QUARANTINE_ROOT` | Phase 4.2 | `var/skills_quarantine` | Répertoire confiné de quarantaine des skills importés |
 | `SKILLS_ALLOW_SCRIPT_EXECUTION` | Oui | `false` | Interdit par défaut l'exécution de scripts issus des skills |
 | `ANTIGRAVITY_BINARY_PATH` | Phase 4.1 | `/usr/local/libexec/agy/agy` | Chemin strictement autorisé du binaire protégé Antigravity CLI |
 | `ANTIGRAVITY_RUNTIME_ENABLED` | Phase 4.1 | `false` | Active l'exécution runtime Antigravity (désactivé par défaut en Phase 4.1) |
