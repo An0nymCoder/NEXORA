@@ -118,6 +118,24 @@ describe("Phase 4.4 Awa Conversational LLM Frontend", () => {
             complexity: "medium",
             estimated_effort: "1-2j",
           },
+          {
+            ref_index: 1,
+            title: "Campagne Produit — Aminata",
+            description: "Social media",
+            objective: "Annoncer l'API",
+            department_slug: "social-media",
+            assigned_agent_slug: "aminata",
+            priority: "normal",
+            expected_result: "Posts prêts",
+            expected_deliverables: ["Posts LinkedIn"],
+            acceptance_criteria: ["Validation CEO"],
+            requires_ceo_approval: true,
+            approval_reason: "Publication externe",
+            depends_on_indices: [0],
+            subtasks: [],
+            complexity: "low",
+            estimated_effort: "0.5j",
+          },
         ],
       },
     };
@@ -192,6 +210,20 @@ describe("Phase 4.4 Awa Conversational LLM Frontend", () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const headers = { "Content-Type": "application/json" };
+      if (url === "/api/runtime/status") {
+        return new Response(
+          JSON.stringify({
+            configured_binary_path: "/usr/local/libexec/agy/agy",
+            binary_present: true,
+            runtime_enabled: false,
+            required_tool_permission: "strict",
+            max_concurrent_sessions: 2,
+            default_timeout_seconds: 60,
+            workspaces_root: "var/workspaces",
+          }),
+          { status: 200, headers },
+        );
+      }
       if (url === "/api/awa/llm/status") {
         return new Response(
           JSON.stringify({
@@ -203,6 +235,8 @@ describe("Phase 4.4 Awa Conversational LLM Frontend", () => {
             retry_attempts: 2,
             timeout_seconds: 60,
             max_conversation_turns: 12,
+            monthly_budget_usd: 0,
+            monthly_usage: { total_tokens: 350, calls_count: 2 },
             available_providers: ["antigravity", "ollama"],
           }),
           { status: 200, headers },
@@ -241,10 +275,11 @@ describe("Phase 4.4 Awa Conversational LLM Frontend", () => {
     render(<AwaPlannerView userEmail="ceo@nexora.dev" />);
 
     expect(await screen.findByText(/antigravity · gemini-4-hydrogen-low/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Runtime : agy prêt · verrouillé/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Conversation LLM multi-tours/i }));
 
-    // Start new conversation (Turn 1) -> displays clarification question
+    // Start new conversation (Turn 1) -> displays clarification question & quick answer button
     fireEvent.change(screen.getByLabelText("Titre de la conversation Awa"), {
       target: { value: "Plateforme SaaS NEXORA" },
     });
@@ -254,14 +289,20 @@ describe("Phase 4.4 Awa Conversational LLM Frontend", () => {
     fireEvent.click(screen.getByRole("button", { name: /Démarrer la conversation LLM/i }));
 
     expect((await screen.findAllByText(/Quelle stack API privilégier/i)).length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(screen.getByRole("button", { name: /Répondre à cette question/i }));
+    expect(
+      (screen.getByLabelText("Répondre ou affiner avec Awa") as HTMLTextAreaElement).value,
+    ).toContain("Quelle stack API privilégier");
 
-    // Send clarification (Turn 2) -> displays proposed mission draft
+    // Send clarification (Turn 2) -> displays proposed mission draft and 2-wave DAG graph
     fireEvent.change(screen.getByLabelText("Répondre ou affiner avec Awa"), {
       target: { value: "API FastAPI sécurisée." },
     });
     fireEvent.click(screen.getByRole("button", { name: /Envoyer à Awa/i }));
 
-    expect(await screen.findByText(/API REST FastAPI — Moussa/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Graphe des dépendances \(2 vague\(s\) d'exécution\)/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/API REST FastAPI — Moussa/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/Campagne Produit — Aminata/i).length).toBeGreaterThanOrEqual(1);
 
     // Error handling when LLM returns 503
     triggerErrorOnMessage = true;

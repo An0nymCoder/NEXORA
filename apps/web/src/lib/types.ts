@@ -543,12 +543,32 @@ export interface AwaLlmStatusResponse {
   provider: string;
   model: string;
   effort: string;
+  default_provider?: string;
+  default_model?: string;
   planning_llm_enabled: boolean;
   mission_runtime_enabled: boolean;
   retry_attempts: number;
   timeout_seconds: number;
   max_conversation_turns: number;
+  monthly_budget_usd?: number;
+  monthly_usage?: {
+    calls_count?: number;
+    input_tokens?: number;
+    output_tokens?: number;
+    total_tokens?: number;
+    estimated_cost_usd?: number;
+  };
   available_providers: string[];
+}
+
+export interface RuntimeStatusResponse {
+  configured_binary_path: string;
+  binary_present: boolean;
+  runtime_enabled: boolean;
+  required_tool_permission: "strict";
+  max_concurrent_sessions: number;
+  default_timeout_seconds: number;
+  workspaces_root: string;
 }
 
 export interface AwaConversationSummary {

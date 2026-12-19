@@ -31,6 +31,8 @@ import type {
   AwaLlmStatusResponse,
   AwaPlanDraftDetail,
   EventEnvelope,
+  PlannedMissionDraft,
+  RuntimeStatusResponse,
 } from "@/lib/types";
 
 interface AwaPlannerViewProps {
@@ -59,6 +61,44 @@ const TURN_TYPE_LABEL: Record<string, string> = {
   plan_generation: "Génération de plan",
 };
 
+function computeExecutionWaves(missions: PlannedMissionDraft[]): PlannedMissionDraft[][] {
+  if (!missions.length) return [];
+  const byIdx = new Map<number, PlannedMissionDraft>();
+  missions.forEach((m) => byIdx.set(m.ref_index, m));
+  const depthMemo = new Map<number, number>();
+  const visiting = new Set<number>();
+
+  const getDepth = (idx: number): number => {
+    const cached = depthMemo.get(idx);
+    if (cached !== undefined) return cached;
+    if (visiting.has(idx)) return 0;
+    visiting.add(idx);
+    const mission = byIdx.get(idx);
+    let depth = 0;
+    if (mission) {
+      for (const dep of mission.depends_on_indices) {
+        if (byIdx.has(dep)) {
+          depth = Math.max(depth, getDepth(dep) + 1);
+        }
+      }
+    }
+    visiting.delete(idx);
+    depthMemo.set(idx, depth);
+    return depth;
+  };
+
+  const waves = new Map<number, PlannedMissionDraft[]>();
+  for (const m of missions) {
+    const d = getDepth(m.ref_index);
+    const bucket = waves.get(d) ?? [];
+    bucket.push(m);
+    waves.set(d, bucket);
+  }
+  return Array.from(waves.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([, items]) => items.sort((a, b) => a.ref_index - b.ref_index));
+}
+
 export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
   const router = useRouter();
   const routerRef = useRef(router);
@@ -66,8 +106,9 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
 
   const [activeMode, setActiveMode] = useState<"direct" | "conversational">("direct");
 
-  // Phase 4.4 LLM status & conversational state
+  // Phase 4.4 LLM & Runtime governance status & conversational state
   const [llmStatus, setLlmStatus] = useState<AwaLlmStatusResponse | null>(null);
+  const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatusResponse | null>(null);
   const [conversations, setConversations] = useState<AwaConversationSummary[]>([]);
   const [selectedConvId, setSelectedConvId] = useState<string | null>(null);
   const [convDetail, setConvDetail] = useState<AwaConversationDetailResponse | null>(null);
@@ -104,15 +145,19 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
 
   const loadLlmAndConversations = useCallback(async () => {
     try {
-      const [statusRes, convsRes] = await Promise.allSettled([
+      const [statusRes, convsRes, rtRes] = await Promise.allSettled([
         apiRequest<AwaLlmStatusResponse>("/api/awa/llm/status"),
         apiRequest<AwaConversationSummary[]>("/api/awa/conversations"),
+        apiRequest<RuntimeStatusResponse>("/api/runtime/status"),
       ]);
       if (statusRes.status === "fulfilled" && statusRes.value) {
         setLlmStatus(statusRes.value);
       }
       if (convsRes.status === "fulfilled" && Array.isArray(convsRes.value)) {
         setConversations(convsRes.value);
+      }
+      if (rtRes.status === "fulfilled" && rtRes.value) {
+        setRuntimeStatus(rtRes.value);
       }
     } catch {
       // Ignoré en environnement isolé si endpoints optionnels absents
@@ -378,7 +423,24 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
     }
   }
 
+  function handleAnswerClarification(question: string) {
+    if (!selectedDraft) return;
+    setActiveMode("conversational");
+    if (selectedDraft.conversation_id) {
+      setSelectedConvId(selectedDraft.conversation_id);
+      setConvReplyInput(`Précision concernant « ${question} » : `);
+      setNotice("Question pré-remplie dans la conversation active.");
+    } else {
+      setConvTitleInput(selectedDraft.title);
+      setConvInitialInput(
+        `Demande initiale : ${selectedDraft.ceo_request}\nRéponse à « ${question} » : `,
+      );
+      setNotice("Brouillon transféré en conversation multi-tours pour répondre à Awa.");
+    }
+  }
+
   const counts = draftsData?.counts_by_status ?? {};
+  const executionWaves = computeExecutionWaves(selectedDraft?.analysis.proposed_missions ?? []);
 
   return (
     <AppShell userEmail={userEmail} sseStatus={sseStatus} onReconnectSse={reconnect}>
@@ -402,6 +464,16 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                 <Cpu className="h-3 w-3" />
                 {llmStatus.provider} · {llmStatus.model} (
                 {llmStatus.planning_llm_enabled ? "LLM actif" : "LLM désactivé"})
+                {typeof llmStatus.monthly_usage?.total_tokens === "number" &&
+                llmStatus.monthly_usage.total_tokens > 0
+                  ? ` · ${llmStatus.monthly_usage.total_tokens} tok/mois`
+                  : ""}
+              </span>
+            ) : null}
+            {runtimeStatus ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-nexora-violet/40 bg-nexora-violet/10 px-3 py-1 font-mono text-[11px] text-nexora-violet">
+                Runtime : {runtimeStatus.binary_present ? "agy prêt" : "binaire absent"} ·{" "}
+                {runtimeStatus.runtime_enabled ? "actif" : "verrouillé"}
               </span>
             ) : null}
             <span className="inline-flex items-center gap-1.5 rounded-full border border-nexora-emerald/40 bg-nexora-emerald/10 px-3 py-1 font-mono text-[11px] text-nexora-emerald">
@@ -836,6 +908,29 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                     </div>
                     <h2 className="mt-2 text-lg font-semibold text-white">{selectedDraft.title}</h2>
                     <p className="mt-1 text-xs text-nexora-muted">{selectedDraft.ceo_request}</p>
+                    <div className="mt-2 flex flex-wrap items-center gap-2 font-mono text-[10px] text-nexora-muted">
+                      <span>
+                        Créé le {new Date(selectedDraft.created_at).toLocaleString("fr-FR")}
+                      </span>
+                      {selectedDraft.turn_type ? (
+                        <span>· Tour : {TURN_TYPE_LABEL[selectedDraft.turn_type] ?? selectedDraft.turn_type}</span>
+                      ) : null}
+                      {typeof selectedDraft.usage_stats?.total_tokens === "number" ? (
+                        <span>· {selectedDraft.usage_stats.total_tokens} token(s)</span>
+                      ) : null}
+                      {selectedDraft.conversation_id ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveMode("conversational");
+                            setSelectedConvId(selectedDraft.conversation_id);
+                          }}
+                          className="rounded-lg border border-nexora-violet/50 px-2 py-0.5 text-nexora-violet hover:bg-nexora-violet/15"
+                        >
+                          Ouvrir la conversation source →
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
                 </div>
 
@@ -876,9 +971,21 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                         <p className="mt-2 font-mono text-[11px] uppercase text-nexora-amber">
                           Questions posées au CEO :
                         </p>
-                        <ul className="mt-1 list-disc pl-5 text-white space-y-1">
+                        <ul className="mt-1.5 space-y-2 text-white">
                           {selectedDraft.clarification_questions.map((q, i) => (
-                            <li key={i}>{q}</li>
+                            <li
+                              key={i}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-nexora-amber/30 bg-nexora-bg/60 px-3 py-2"
+                            >
+                              <span>{q}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleAnswerClarification(q)}
+                                className="shrink-0 rounded-lg border border-nexora-cyan/50 bg-nexora-cyan/10 px-2.5 py-1 font-mono text-[10px] text-nexora-cyan hover:bg-nexora-cyan/20"
+                              >
+                                Répondre à cette question
+                              </button>
+                            </li>
                           ))}
                         </ul>
                       </div>
@@ -945,24 +1052,80 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                           key={sk.skill_id}
                           className="rounded-lg border border-nexora-emerald/40 bg-nexora-emerald/5 p-2.5"
                         >
-                          <div className="flex items-center justify-between font-mono text-[11px]">
+                          <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
                             <span className="font-semibold text-white">{sk.slug}</span>
-                            <span className="text-nexora-emerald">{sk.score_total}/100</span>
+                            <div className="flex items-center gap-2">
+                              <span className="text-nexora-muted">{sk.domain}</span>
+                              <span className="text-nexora-emerald">{sk.score_total}/100</span>
+                            </div>
                           </div>
                           <p className="mt-1 text-[11px] text-nexora-muted">{sk.selection_reason}</p>
+                          <p className="mt-1 font-mono text-[10px] text-nexora-muted/80">
+                            SHA-256 : {sk.sha256_digest.slice(0, 12)}…
+                          </p>
                         </div>
                       ))}
                     </div>
                   ) : null}
 
                   {selectedDraft.skill_gaps.length > 0 ? (
-                    <div className="rounded-lg border border-nexora-amber/40 bg-nexora-amber/10 p-2.5 text-[11px] text-nexora-amber">
+                    <div className="rounded-lg border border-nexora-amber/40 bg-nexora-amber/10 p-2.5 text-[11px] text-nexora-amber space-y-1.5">
                       {selectedDraft.skill_gaps.map((g, i) => (
                         <p key={i}>⚠ {g}</p>
                       ))}
+                      <Link
+                        href="/skills"
+                        className="inline-block font-mono text-[10px] underline text-nexora-cyan hover:text-white"
+                      >
+                        Examiner et approuver des skills dans Skill Manager →
+                      </Link>
                     </div>
                   ) : null}
                 </div>
+
+                {/* Visualisation DAG des dépendances */}
+                {executionWaves.length > 0 ? (
+                  <div className="rounded-xl border border-nexora-border bg-nexora-bg/60 p-4 space-y-3 text-xs">
+                    <h3 className="flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-wider text-nexora-violet">
+                      <GitBranch className="h-4 w-4" />
+                      Graphe des dépendances ({executionWaves.length} vague(s) d&apos;exécution)
+                    </h3>
+                    <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                      {executionWaves.map((wave, waveIdx) => (
+                        <div
+                          key={waveIdx}
+                          className="rounded-lg border border-nexora-border/80 bg-[#0d0e1f] p-2.5 space-y-2"
+                        >
+                          <p className="font-mono text-[10px] uppercase text-nexora-violet">
+                            Vague {waveIdx + 1}
+                          </p>
+                          {wave.map((wm) => (
+                            <div
+                              key={wm.ref_index}
+                              className="rounded-md border border-nexora-border/70 bg-nexora-bg/70 p-2 space-y-1"
+                            >
+                              <p className="font-mono text-[11px] font-semibold text-white">
+                                #{wm.ref_index + 1} · {wm.assigned_agent_slug.toUpperCase()}
+                              </p>
+                              <p className="line-clamp-1 text-[11px] text-nexora-muted">
+                                {wm.title}
+                              </p>
+                              {wm.depends_on_indices.length > 0 ? (
+                                <p className="font-mono text-[10px] text-nexora-amber">
+                                  ← {wm.depends_on_indices.map((d) => `#${d + 1}`).join(", ")}
+                                </p>
+                              ) : (
+                                <p className="font-mono text-[10px] text-nexora-emerald">
+                                  Démarrage immédiat
+                                </p>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
 
                 {/* Décomposition en missions, sous-tâches et dépendances */}
                 <div className="space-y-3">
@@ -974,7 +1137,7 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                   {(selectedDraft.analysis.proposed_missions ?? []).map((m) => (
                     <div
                       key={m.ref_index}
-                      className="rounded-xl border border-nexora-border bg-nexora-bg/60 p-4 text-xs space-y-2"
+                      className="rounded-xl border border-nexora-border bg-nexora-bg/60 p-4 text-xs space-y-2.5"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="font-semibold text-white">
@@ -989,9 +1152,57 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                               {m.complexity} ({m.estimated_effort ?? "standard"})
                             </span>
                           ) : null}
+                          {m.requires_ceo_approval ? (
+                            <span className="rounded-full border border-nexora-amber/60 bg-nexora-amber/10 px-2 py-0.5 text-nexora-amber">
+                              Validation CEO requise
+                            </span>
+                          ) : null}
                         </div>
                       </div>
                       <p className="text-nexora-text">{m.objective}</p>
+                      {m.description && m.description !== m.objective ? (
+                        <p className="text-[11px] text-nexora-muted">{m.description}</p>
+                      ) : null}
+                      {m.expected_deliverables.length > 0 || m.acceptance_criteria.length > 0 ? (
+                        <div className="grid gap-2 sm:grid-cols-2 text-[11px]">
+                          {m.expected_deliverables.length > 0 ? (
+                            <div className="rounded-lg border border-nexora-border/60 p-2">
+                              <span className="font-mono text-[10px] uppercase text-nexora-emerald">
+                                Livrables attendus :
+                              </span>
+                              <ul className="mt-1 list-disc pl-4 text-nexora-muted">
+                                {m.expected_deliverables.map((deliv, di) => (
+                                  <li key={di}>{deliv}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          ) : null}
+                          {m.acceptance_criteria.length > 0 ? (
+                            <div className="rounded-lg border border-nexora-border/60 p-2">
+                              <span className="font-mono text-[10px] uppercase text-nexora-cyan">
+                                Critères d&apos;acceptation :
+                              </span>
+                              <ul className="mt-1 list-disc pl-4 text-nexora-muted">
+                                {m.acceptance_criteria.map((crit, ci) => (
+                                  <li key={ci}>{crit}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+                      {(m.selected_skills?.length ?? 0) > 0 ? (
+                        <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
+                          {m.selected_skills?.map((ms) => (
+                            <span
+                              key={`${m.ref_index}-${ms.skill_id}`}
+                              className="rounded-md border border-nexora-emerald/40 bg-nexora-emerald/10 px-2 py-0.5 text-nexora-emerald"
+                            >
+                              {ms.slug} ({ms.score_total}/100)
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
                       {m.depends_on_indices.length > 0 ? (
                         <p className="flex items-center gap-1 font-mono text-[11px] text-nexora-amber">
                           <GitBranch className="h-3.5 w-3.5" />
@@ -1000,11 +1211,22 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                         </p>
                       ) : null}
                       {m.subtasks.length > 0 ? (
-                        <div className="ml-3 border-l border-nexora-border pl-3 space-y-1">
+                        <div className="ml-3 border-l border-nexora-border pl-3 space-y-1.5">
                           {m.subtasks.map((sub) => (
-                            <p key={sub.ref_index} className="text-[11px] text-nexora-muted">
-                              • <span className="text-white">{sub.title}</span> — {sub.objective}
-                            </p>
+                            <div key={sub.ref_index} className="text-[11px] text-nexora-muted space-y-0.5">
+                              <p>
+                                • <span className="font-medium text-white">{sub.title}</span>{" "}
+                                <span className="font-mono text-[10px] text-nexora-cyan">
+                                  ({sub.department_slug} → {sub.assigned_agent_slug})
+                                </span>{" "}
+                                — {sub.objective}
+                              </p>
+                              {(sub.selected_skills?.length ?? 0) > 0 ? (
+                                <p className="pl-3 font-mono text-[10px] text-nexora-emerald">
+                                  Skills : {sub.selected_skills?.map((s) => s.slug).join(", ")}
+                                </p>
+                              ) : null}
+                            </div>
                           ))}
                         </div>
                       ) : null}
