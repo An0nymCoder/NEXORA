@@ -5,14 +5,21 @@ from app.api.v1.endpoints import (
     audit,
     auth,
     awa,
+    collaborations,
     conversations,
+    delegations,
     departments,
     events,
+    governance,
     health,
+    messages,
     missions,
+    orchestrations,
     organization,
     runtime,
     skills,
+    supervision,
+    workflows,
 )
 
 api_v1_router = APIRouter(prefix="/api/v1")
@@ -28,3 +35,10 @@ api_v1_router.include_router(awa.router)
 api_v1_router.include_router(missions.router)
 api_v1_router.include_router(runtime.router)
 api_v1_router.include_router(skills.router)
+api_v1_router.include_router(orchestrations.router)
+api_v1_router.include_router(delegations.router)
+api_v1_router.include_router(messages.router)
+api_v1_router.include_router(collaborations.router)
+api_v1_router.include_router(workflows.router)
+api_v1_router.include_router(governance.router)
+api_v1_router.include_router(supervision.router)
