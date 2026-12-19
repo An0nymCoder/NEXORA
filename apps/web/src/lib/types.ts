@@ -196,6 +196,8 @@ export interface PlannedMissionDraft {
   requires_ceo_approval: boolean;
   approval_reason: string | null;
   depends_on_indices: number[];
+  /** Sous-tâches uniquement : dépendances vers des missions principales externes. */
+  depends_on_mission_indices?: number[];
   subtasks: PlannedMissionDraft[];
   complexity?: "low" | "medium" | "high" | "critical";
   estimated_effort?: string;
@@ -551,12 +553,21 @@ export interface AwaLlmStatusResponse {
   timeout_seconds: number;
   max_conversation_turns: number;
   monthly_budget_usd?: number;
+  monthly_token_limit?: number;
+  budget_protection?: "disabled" | "usd" | "tokens" | "usd+tokens" | string;
+  client_override_allowed?: boolean;
   monthly_usage?: {
+    period_month?: string;
     calls_count?: number;
     input_tokens?: number;
     output_tokens?: number;
     total_tokens?: number;
-    estimated_cost_usd?: number;
+    reserved_tokens?: number;
+    reserved_usd?: number;
+    /** null = coût indisponible (jamais assimilé à 0). */
+    estimated_cost_usd?: number | null;
+    cost_status?: "no_usage" | "local_free" | "known" | "estimated" | "partial" | "unavailable";
+    unknown_cost_calls?: number;
   };
   available_providers: string[];
 }

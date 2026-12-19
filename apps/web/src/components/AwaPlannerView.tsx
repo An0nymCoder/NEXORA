@@ -99,10 +99,34 @@ function computeExecutionWaves(missions: PlannedMissionDraft[]): PlannedMissionD
     .map(([, items]) => items.sort((a, b) => a.ref_index - b.ref_index));
 }
 
+function formatMonthlyCost(usage: AwaLlmStatusResponse["monthly_usage"]): string {
+  const status = usage?.cost_status;
+  const cost = usage?.estimated_cost_usd;
+  if (status === "no_usage") return "aucun usage";
+  if (status === "local_free") return "local (0 USD)";
+  if (cost === null || cost === undefined || status === "unavailable") {
+    return "coût indisponible";
+  }
+  const amount = `${cost.toFixed(4)} USD`;
+  if (status === "estimated") return `${amount} (estimé)`;
+  if (status === "partial") return `≥ ${amount} (partiel, coûts inconnus exclus)`;
+  return `${amount} (connu)`;
+}
+
+const PROTECTION_LABEL: Record<string, string> = {
+  disabled: "protection budgétaire : désactivée",
+  usd: "protection : budget USD",
+  tokens: "protection : limite de tokens",
+  "usd+tokens": "protection : budget USD + tokens",
+};
+
 export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
   const router = useRouter();
   const routerRef = useRef(router);
   routerRef.current = router;
+  const detailRequestSeq = useRef(0);
+  const selectedDraftRef = useRef<AwaPlanDraftDetail | null>(null);
+  const selectedConvIdRef = useRef<string | null>(null);
 
   const [activeMode, setActiveMode] = useState<"direct" | "conversational">("direct");
 
@@ -111,6 +135,7 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatusResponse | null>(null);
   const [conversations, setConversations] = useState<AwaConversationSummary[]>([]);
   const [selectedConvId, setSelectedConvId] = useState<string | null>(null);
+  selectedConvIdRef.current = selectedConvId;
   const [convDetail, setConvDetail] = useState<AwaConversationDetailResponse | null>(null);
   const [convTitleInput, setConvTitleInput] = useState("");
   const [convInitialInput, setConvInitialInput] = useState("");
@@ -121,6 +146,7 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
   const [draftsData, setDraftsData] = useState<AwaDraftListResponse | null>(null);
   const [selectedDraftId, setSelectedDraftId] = useState<string | null>(null);
   const [selectedDraft, setSelectedDraft] = useState<AwaPlanDraftDetail | null>(null);
+  selectedDraftRef.current = selectedDraft;
 
   const [titleInput, setTitleInput] = useState("");
   const [requestInput, setRequestInput] = useState("");
@@ -165,21 +191,34 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
   }, []);
 
   const loadConversationDetail = useCallback(async (conversationId: string) => {
+    const seq = ++detailRequestSeq.current;
     setError(null);
     try {
       const detailRes = await apiRequest<AwaConversationDetailResponse>(
         `/api/awa/conversations/${conversationId}`,
       );
+      if (seq !== detailRequestSeq.current) return; // réponse obsolète (autre conversation)
       setConvDetail(detailRes);
       if (detailRes.drafts.length > 0) {
         setSelectedDraft(detailRes.drafts[0]);
         setSelectedDraftId(detailRes.drafts[0].id);
+      } else {
+        // Aucune trace du brouillon de la conversation précédente.
+        setSelectedDraft(null);
+        setSelectedDraftId(null);
       }
     } catch (err) {
+      if (seq !== detailRequestSeq.current) return;
       if (err instanceof ApiError && err.status === 401) {
         routerRef.current.push("/login");
         routerRef.current.refresh();
         return;
+      }
+      // Ne conserve aucun état résiduel d'une autre conversation.
+      setConvDetail((prev) => (prev?.conversation.id === conversationId ? prev : null));
+      setSelectedDraft((prev) => (prev?.conversation_id === conversationId ? prev : null));
+      if (selectedDraftRef.current?.conversation_id !== conversationId) {
+        setSelectedDraftId(null);
       }
       setError(err instanceof ApiError ? err.message : "Impossible de charger la conversation.");
     }
@@ -201,9 +240,12 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
           const updated = res.items.find((item) => item.id === prev.id);
           return updated ?? prev;
         }
-        return res.items[0] ?? null;
+        // Dans une conversation sélectionnée, ne jamais retomber sur le premier brouillon global.
+        return selectedConvIdRef.current ? null : (res.items[0] ?? null);
       });
-      setSelectedDraftId((prev) => prev ?? (res.items[0]?.id ?? null));
+      setSelectedDraftId((prev) =>
+        prev ?? (selectedConvIdRef.current ? null : (res.items[0]?.id ?? null)),
+      );
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         routerRef.current.push("/login");
@@ -312,10 +354,14 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
       setConvTitleInput("");
       setConvInitialInput("");
       setSelectedConvId(detailRes.conversation.id);
+      detailRequestSeq.current += 1;
       setConvDetail(detailRes);
       if (detailRes.drafts.length > 0) {
         setSelectedDraft(detailRes.drafts[0]);
         setSelectedDraftId(detailRes.drafts[0].id);
+      } else {
+        setSelectedDraft(null);
+        setSelectedDraftId(null);
       }
       await loadLlmAndConversations();
       await loadDrafts();
@@ -352,10 +398,14 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
         },
       );
       setConvReplyInput("");
+      detailRequestSeq.current += 1;
       setConvDetail(updated);
       if (updated.drafts.length > 0) {
         setSelectedDraft(updated.drafts[0]);
         setSelectedDraftId(updated.drafts[0].id);
+      } else {
+        setSelectedDraft(null);
+        setSelectedDraftId(null);
       }
       await loadLlmAndConversations();
       await loadDrafts();
@@ -460,15 +510,38 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {llmStatus ? (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-nexora-cyan/40 bg-nexora-cyan/10 px-3 py-1 font-mono text-[11px] text-nexora-cyan">
-                <Cpu className="h-3 w-3" />
-                {llmStatus.provider} · {llmStatus.model} (
-                {llmStatus.planning_llm_enabled ? "LLM actif" : "LLM désactivé"})
-                {typeof llmStatus.monthly_usage?.total_tokens === "number" &&
-                llmStatus.monthly_usage.total_tokens > 0
-                  ? ` · ${llmStatus.monthly_usage.total_tokens} tok/mois`
-                  : ""}
-              </span>
+              <div
+                data-testid="awa-llm-status"
+                className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]"
+              >
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-nexora-cyan/40 bg-nexora-cyan/10 px-3 py-1 text-nexora-cyan">
+                  <Cpu className="h-3 w-3" />
+                  {llmStatus.provider} · {llmStatus.model} · effort {llmStatus.effort} (
+                  {llmStatus.planning_llm_enabled ? "LLM actif" : "LLM désactivé"})
+                </span>
+                <span className="rounded-full border border-nexora-border px-3 py-1 text-nexora-muted">
+                  {(llmStatus.monthly_usage?.total_tokens ?? 0).toLocaleString("fr-FR")} tok/mois
+                  {llmStatus.monthly_token_limit
+                    ? ` / ${llmStatus.monthly_token_limit.toLocaleString("fr-FR")}`
+                    : " (sans limite)"}
+                </span>
+                <span className="rounded-full border border-nexora-border px-3 py-1 text-nexora-muted">
+                  Coût mensuel : {formatMonthlyCost(llmStatus.monthly_usage)}
+                  {llmStatus.monthly_budget_usd
+                    ? ` · budget ${llmStatus.monthly_budget_usd.toFixed(2)} USD`
+                    : " · budget USD non défini"}
+                </span>
+                <span
+                  className={`rounded-full border px-3 py-1 ${
+                    llmStatus.budget_protection && llmStatus.budget_protection !== "disabled"
+                      ? "border-nexora-emerald/40 text-nexora-emerald"
+                      : "border-nexora-amber/50 text-nexora-amber"
+                  }`}
+                >
+                  {PROTECTION_LABEL[llmStatus.budget_protection ?? "disabled"] ??
+                    llmStatus.budget_protection}
+                </span>
+              </div>
             ) : null}
             {runtimeStatus ? (
               <span className="inline-flex items-center gap-1.5 rounded-full border border-nexora-violet/40 bg-nexora-violet/10 px-3 py-1 font-mono text-[11px] text-nexora-violet">
@@ -622,7 +695,16 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                         <button
                           key={c.id}
                           type="button"
-                          onClick={() => setSelectedConvId(c.id)}
+                          onClick={() => {
+                            if (c.id !== selectedConvId) {
+                              detailRequestSeq.current += 1;
+                              setConvDetail(null);
+                              setSelectedDraft(null);
+                              setSelectedDraftId(null);
+                              setLastApprovedResult(null);
+                              setSelectedConvId(c.id);
+                            }
+                          }}
                           className={`w-full rounded-xl border p-3 text-left transition ${
                             selectedConvId === c.id
                               ? "border-nexora-violet bg-nexora-panelSoft"
@@ -1221,6 +1303,18 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                                 </span>{" "}
                                 — {sub.objective}
                               </p>
+                              {sub.depends_on_indices.length > 0 ||
+                              (sub.depends_on_mission_indices?.length ?? 0) > 0 ? (
+                                <p className="pl-3 font-mono text-[10px] text-nexora-amber">
+                                  ←{" "}
+                                  {[
+                                    ...sub.depends_on_indices.map((d) => `sous-tâche #${d + 1}`),
+                                    ...(sub.depends_on_mission_indices ?? []).map(
+                                      (d) => `mission #${d + 1}`,
+                                    ),
+                                  ].join(", ")}
+                                </p>
+                              ) : null}
                               {(sub.selected_skills?.length ?? 0) > 0 ? (
                                 <p className="pl-3 font-mono text-[10px] text-nexora-emerald">
                                   Skills : {sub.selected_skills?.map((s) => s.slug).join(", ")}
