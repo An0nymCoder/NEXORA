@@ -23,6 +23,10 @@ describe("Private route protection middleware", () => {
       "/awa/plans",
       "/missions",
       "/missions/789",
+      "/supervision",
+      "/collaboration",
+      "/workflows",
+      "/governance",
       "/skills",
     ]) {
       const req = new NextRequest(`http://localhost:3200${path}`);
