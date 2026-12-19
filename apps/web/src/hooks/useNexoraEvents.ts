@@ -32,6 +32,7 @@ const TRACKED_EVENTS: NexoraEventType[] = [
   "awa.plan_created",
   "awa.draft_approved",
   "awa.draft_rejected",
+  "awa.conversation_turn",
 ];
 
 const MAX_RECONNECT_ATTEMPTS = 5;

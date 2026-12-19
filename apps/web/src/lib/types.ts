@@ -140,7 +140,8 @@ export type NexoraEventType =
   | "skill.distributed"
   | "awa.plan_created"
   | "awa.draft_approved"
-  | "awa.draft_rejected";
+  | "awa.draft_rejected"
+  | "awa.conversation_turn";
 
 export interface EventEnvelope {
   id: string;
@@ -208,12 +209,18 @@ export interface AwaAnalysisPayload {
     | "controlled_simulation"
     | "ai_gateway"
     | "structured_planner"
-    | "antigravity_runtime";
+    | "antigravity_runtime"
+    | "antigravity_llm";
   ai_gateway_connected?: boolean;
+  provider_name?: string | null;
+  model_name?: string | null;
+  turn_type?: string;
   request_assessment?: "valid" | "ambiguous" | "incomplete";
   confidence_score?: number;
   detected_intent?: string;
   summary_reply?: string;
+  reasoning_explanation?: string;
+  uncertainties?: string[];
   targeted_departments?: string[];
   objectives?: string[];
   constraints?: string[];
@@ -491,6 +498,10 @@ export interface AwaPlanDraftDetail {
   status: "NEEDS_CLARIFICATION" | "PENDING_CEO_APPROVAL" | "APPROVED" | "REJECTED";
   request_assessment: "valid" | "ambiguous" | "incomplete";
   planner_mode: string;
+  provider_name?: string | null;
+  model_name?: string | null;
+  turn_type?: string;
+  usage_stats?: Record<string, unknown>;
   ai_gateway_connected: boolean;
   runtime_used: string | null;
   tool_permission_policy: "strict";
@@ -526,4 +537,38 @@ export interface AwaDraftApproveResponse {
   created_missions: MissionSummary[];
   projected_skills_count: number;
   auto_execution_triggered: boolean;
+}
+
+export interface AwaLlmStatusResponse {
+  provider: string;
+  model: string;
+  effort: string;
+  planning_llm_enabled: boolean;
+  mission_runtime_enabled: boolean;
+  retry_attempts: number;
+  timeout_seconds: number;
+  max_conversation_turns: number;
+  available_providers: string[];
+}
+
+export interface AwaConversationSummary {
+  id: string;
+  title: string;
+  status: string;
+  context_summary: string;
+  analysis_state: string;
+  identified_objectives: string[];
+  identified_constraints: string[];
+  missing_information: string[];
+  planning_context: Record<string, unknown>;
+  message_count: number;
+  drafts_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AwaConversationDetailResponse {
+  conversation: AwaConversationSummary;
+  messages: ConversationMessageItem[];
+  drafts: AwaPlanDraftDetail[];
 }
