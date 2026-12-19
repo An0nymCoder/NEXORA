@@ -27,9 +27,9 @@ Toutes les variables sont regroupées dans `.env.example` avec des valeurs local
 | `AGENTS_ROSTER_PATH` | Oui | `agents/roster.json` | Chemin vers le référentiel des agents Phase 1/2 |
 | `STORAGE_BACKEND` | Phase 3+ | `minio` | Adaptateur stockage (`minio`, `s3`, `local_dev`) |
 | `AI_DEFAULT_PROVIDER` | Phase 3+ | `antigravity` | Fournisseur AI Gateway par défaut (`antigravity`, `ollama`) |
-| `AI_DEFAULT_MODEL` | Phase 4.4 | `claude-sonnet-5-5-low` | Modèle IA par défaut côté AI Gateway |
+| `AI_DEFAULT_MODEL` | Phase 4.4 | `gemini-4-hydrogen-low` | Modèle IA par défaut côté AI Gateway |
 | `AWA_PLANNER_PROVIDER` | Phase 4.4 | `antigravity` | Fournisseur dédié à l'intelligence conversationnelle d'Awa |
-| `AWA_PLANNER_MODEL` | Phase 4.4 | `claude-sonnet-5-5-low` | Modèle configurable utilisé par Awa (`--model`) |
+| `AWA_PLANNER_MODEL` | Phase 4.4 | `gemini-4-hydrogen-low` | Modèle configurable utilisé par Awa (`--model`) |
 | `AWA_PLANNER_EFFORT` | Phase 4.4 | `low` | Niveau d'effort de raisonnement (`none` à `max`) |
 | `AI_PLANNER_TIMEOUT_SECONDS` | Phase 4.4 | `60` | Délai maximal d'attente par appel LLM d'Awa |
 | `AI_PLANNER_RETRY_ATTEMPTS` | Phase 4.4 | `2` | Nombre maximal de tentatives de récupération JSON/réseau |

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -22,6 +23,8 @@ _FORBIDDEN_PASSWORD_PLACEHOLDERS = {
     "password",
     "admin",
 }
+_SAFE_MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{1,127}$")
+_SUPPORTED_PLANNER_PROVIDERS = {"antigravity", "ollama"}
 
 
 class Settings(BaseSettings):
@@ -66,9 +69,9 @@ class Settings(BaseSettings):
     RUNTIME_REQUIRED_TOOL_PERMISSION: Literal["strict"] = "strict"
 
     AI_DEFAULT_PROVIDER: str = "antigravity"
-    AI_DEFAULT_MODEL: str = "claude-sonnet-5-5-low"
+    AI_DEFAULT_MODEL: str = "gemini-4-hydrogen-low"
     AWA_PLANNER_PROVIDER: str = "antigravity"
-    AWA_PLANNER_MODEL: str = "claude-sonnet-5-5-low"
+    AWA_PLANNER_MODEL: str = "gemini-4-hydrogen-low"
     AWA_PLANNER_EFFORT: Literal["none", "low", "medium", "high", "xhigh", "max"] = "low"
     AI_PLANNER_TIMEOUT_SECONDS: int = Field(default=60, ge=10, le=300)
     AI_PLANNER_RETRY_ATTEMPTS: int = Field(default=2, ge=0, le=3)
@@ -159,6 +162,28 @@ class Settings(BaseSettings):
                 "SKILLS_ALLOW_SCRIPT_EXECUTION must remain False; skill scripts cannot execute."
             )
         return value
+
+    @field_validator("AI_DEFAULT_PROVIDER", "AWA_PLANNER_PROVIDER")
+    @classmethod
+    def validate_planner_provider(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in _SUPPORTED_PLANNER_PROVIDERS:
+            raise ValueError(
+                f"Planner provider '{value}' non supporté. "
+                f"Valeurs autorisées : {sorted(_SUPPORTED_PLANNER_PROVIDERS)}."
+            )
+        return normalized
+
+    @field_validator("AI_DEFAULT_MODEL", "AWA_PLANNER_MODEL")
+    @classmethod
+    def validate_planner_model(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not _SAFE_MODEL_NAME_RE.fullmatch(cleaned):
+            raise ValueError(
+                f"Identifiant de modèle invalide '{value}' "
+                "(caractères autorisés : A-Z, a-z, 0-9, ., _, :, /, -)."
+            )
+        return cleaned
 
     @property
     def resolved_workspaces_root(self) -> Path:

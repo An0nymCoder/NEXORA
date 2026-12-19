@@ -100,8 +100,39 @@ def classify_turn_type(
     return "clarification"
 
 
+class _LlmSubtaskDraftSchema(BaseModel):
+    """Non-recursive 1-level subtask schema compatible with Gemini structured JSON output."""
+
+    ref_index: int
+    title: str = Field(..., min_length=3, max_length=180)
+    description: str
+    objective: str
+    department_slug: Literal[
+        "management", "development", "audiovisual", "social-media", "opportunities"
+    ]
+    assigned_agent_slug: Literal["awa", "moussa", "fatou", "aminata", "cheikh"]
+    priority: Literal["low", "normal", "high", "urgent"] = "normal"
+    expected_result: str
+    expected_deliverables: list[str] = Field(default_factory=list)
+    acceptance_criteria: list[str] = Field(default_factory=list)
+    requires_ceo_approval: bool = False
+    approval_reason: str = ""
+    depends_on_indices: list[int] = Field(default_factory=list)
+    complexity: Literal["low", "medium", "high", "critical"] = "medium"
+    estimated_effort: str = "standard"
+    required_competencies: list[str] = Field(default_factory=list)
+    selected_skill_slugs: list[str] = Field(default_factory=list)
+    constraints: list[str] = Field(default_factory=list)
+
+
+class _LlmMissionDraftSchema(_LlmSubtaskDraftSchema):
+    """Non-recursive mission draft schema (max 1 subtask level) for Gemini structured output."""
+
+    subtasks: list[_LlmSubtaskDraftSchema] = Field(default_factory=list)
+
+
 class _ConversationalLlmPlanSchema(BaseModel):
-    """Strict JSON schema expected from the real LLM Gateway for Awa planning."""
+    """Strict non-recursive JSON schema expected from the real LLM Gateway for Awa planning."""
 
     request_assessment: Literal["valid", "ambiguous", "incomplete"] = "valid"
     confidence_score: float = Field(default=0.85, ge=0.0, le=1.0)
@@ -120,7 +151,7 @@ class _ConversationalLlmPlanSchema(BaseModel):
     selected_skill_slugs: list[str] = Field(default_factory=list)
     skill_gaps: list[str] = Field(default_factory=list)
     overall_complexity: Literal["low", "medium", "high", "critical"] = "medium"
-    proposed_missions: list[PlannedMissionDraft] = Field(default_factory=list)
+    proposed_missions: list[_LlmMissionDraftSchema] = Field(default_factory=list)
 
 
 class LlmGatewayAwaPlanner(PlannerPort):
@@ -189,6 +220,87 @@ class LlmGatewayAwaPlanner(PlannerPort):
             f"Skills APPROVED disponibles : {catalog_json}"
         )
 
+    def _resolve_mission_skills(
+        self,
+        *,
+        slugs: list[str],
+        raw_item: Any,
+        by_slug: dict[str, ApprovedSkillCandidate],
+        rejected_suggestions: list[str],
+    ) -> list[SelectedApprovedSkillRef]:
+        raw_slugs: list[tuple[str, str]] = [(s, "") for s in slugs]
+        if isinstance(raw_item, dict):
+            raw_selected = raw_item.get("selected_skills")
+            if isinstance(raw_selected, list):
+                for entry in raw_selected:
+                    if isinstance(entry, dict) and isinstance(entry.get("slug"), str):
+                        raw_slugs.append(
+                            (entry["slug"], str(entry.get("selection_reason") or ""))
+                        )
+                    elif isinstance(entry, str):
+                        raw_slugs.append((entry, ""))
+
+        filtered: list[SelectedApprovedSkillRef] = []
+        seen: set[str] = set()
+        for slug, reason in raw_slugs:
+            if not slug or slug in seen:
+                continue
+            seen.add(slug)
+            cand = by_slug.get(slug)
+            if cand is None:
+                if slug not in rejected_suggestions:
+                    rejected_suggestions.append(slug)
+                continue
+            filtered.append(
+                SelectedApprovedSkillRef(
+                    skill_id=cand.skill_id,
+                    slug=cand.slug,
+                    name=cand.name,
+                    domain=cand.domain,
+                    category=cand.category,
+                    score_total=cand.score_total,
+                    sha256_digest=cand.sha256_digest,
+                    selection_reason=reason or "Vérifié APPROVED.",
+                )
+            )
+        return filtered
+
+    def _to_planned_mission_draft(
+        self,
+        item: _LlmSubtaskDraftSchema,
+        *,
+        raw_item: Any,
+        by_slug: dict[str, ApprovedSkillCandidate],
+        rejected_suggestions: list[str],
+        subtasks: list[PlannedMissionDraft] | None = None,
+    ) -> PlannedMissionDraft:
+        return PlannedMissionDraft(
+            ref_index=item.ref_index,
+            title=item.title,
+            description=item.description,
+            objective=item.objective,
+            department_slug=item.department_slug,
+            assigned_agent_slug=item.assigned_agent_slug,
+            priority=item.priority,
+            expected_result=item.expected_result,
+            expected_deliverables=list(item.expected_deliverables),
+            acceptance_criteria=list(item.acceptance_criteria),
+            requires_ceo_approval=item.requires_ceo_approval,
+            approval_reason=item.approval_reason.strip() or None,
+            depends_on_indices=list(item.depends_on_indices),
+            subtasks=subtasks or [],
+            complexity=item.complexity,
+            estimated_effort=item.estimated_effort,
+            required_competencies=list(item.required_competencies),
+            selected_skills=self._resolve_mission_skills(
+                slugs=item.selected_skill_slugs,
+                raw_item=raw_item,
+                by_slug=by_slug,
+                rejected_suggestions=rejected_suggestions,
+            ),
+            constraints=list(item.constraints),
+        )
+
     def _validate_and_sanitize_output(
         self,
         *,
@@ -205,7 +317,7 @@ class LlmGatewayAwaPlanner(PlannerPort):
         except ValidationError as exc:
             raise GatewayInvalidOutputError(f"Schéma JSON LLM invalide : {exc}") from exc
 
-        # Enforce Phase-1 lead invariants and acyclic DAG
+        # Enforce Phase-1 lead invariants before converting to PlannedMissionDraft
         for m in parsed.proposed_missions:
             expected_lead = DEPARTMENT_LEAD_MAP.get(m.department_slug)
             if expected_lead is None or m.assigned_agent_slug != expected_lead:
@@ -219,11 +331,6 @@ class LlmGatewayAwaPlanner(PlannerPort):
                     raise GatewayInvalidOutputError(
                         f"Sous-tâche : responsable '{sub.assigned_agent_slug}' non autorisé."
                     )
-
-        try:
-            _validate_plan_dag(parsed.proposed_missions)
-        except ValueError as exc:
-            raise GatewayInvalidOutputError(f"Dépendances cycliques ou invalides : {exc}") from exc
 
         # Backend exclusively filters APPROVED skills and reports tampered/rejected ones
         selected_refs: list[SelectedApprovedSkillRef] = []
@@ -252,30 +359,44 @@ class LlmGatewayAwaPlanner(PlannerPort):
                     )
                 )
 
+        raw_missions = raw_struct.get("proposed_missions") if isinstance(raw_struct, dict) else None
         sanitized_missions: list[PlannedMissionDraft] = []
-        for mission in parsed.proposed_missions:
-            filtered_mission_skills: list[SelectedApprovedSkillRef] = []
-            for ref in mission.selected_skills:
-                cand = by_slug.get(ref.slug)
-                if cand is None:
-                    if ref.slug not in rejected_suggestions:
-                        rejected_suggestions.append(ref.slug)
-                    continue
-                filtered_mission_skills.append(
-                    SelectedApprovedSkillRef(
-                        skill_id=cand.skill_id,
-                        slug=cand.slug,
-                        name=cand.name,
-                        domain=cand.domain,
-                        category=cand.category,
-                        score_total=cand.score_total,
-                        sha256_digest=cand.sha256_digest,
-                        selection_reason=ref.selection_reason or "Vérifié APPROVED.",
+        for idx, mission in enumerate(parsed.proposed_missions):
+            raw_m = (
+                raw_missions[idx]
+                if isinstance(raw_missions, list) and idx < len(raw_missions)
+                else None
+            )
+            raw_subs = raw_m.get("subtasks") if isinstance(raw_m, dict) else None
+            sanitized_subs: list[PlannedMissionDraft] = []
+            for s_idx, sub in enumerate(mission.subtasks):
+                raw_s = (
+                    raw_subs[s_idx]
+                    if isinstance(raw_subs, list) and s_idx < len(raw_subs)
+                    else None
+                )
+                sanitized_subs.append(
+                    self._to_planned_mission_draft(
+                        sub,
+                        raw_item=raw_s,
+                        by_slug=by_slug,
+                        rejected_suggestions=rejected_suggestions,
                     )
                 )
             sanitized_missions.append(
-                mission.model_copy(update={"selected_skills": filtered_mission_skills})
+                self._to_planned_mission_draft(
+                    mission,
+                    raw_item=raw_m,
+                    by_slug=by_slug,
+                    rejected_suggestions=rejected_suggestions,
+                    subtasks=sanitized_subs,
+                )
             )
+
+        try:
+            _validate_plan_dag(sanitized_missions)
+        except ValueError as exc:
+            raise GatewayInvalidOutputError(f"Dépendances cycliques ou invalides : {exc}") from exc
 
         gaps = list(parsed.skill_gaps)
         if rejected_suggestions:

@@ -8,10 +8,11 @@ from typing import Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from app.api.v1.endpoints.awa import get_awa_llm_gateway
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.security import create_access_token, hash_password
 from app.database.models.agent import Agent
 from app.database.models.audit_log import AuditLog
@@ -33,13 +34,19 @@ from app.modules.ai_gateway import (
     LlmGatewayPort,
     extract_json_object,
 )
+from app.modules.orchestration.llm_planner import (
+    LlmGatewayAwaPlanner,
+    _ConversationalLlmPlanSchema,
+)
+from app.modules.orchestration.planner import ApprovedSkillCandidate
 from app.modules.runtime.antigravity_adapter import AntigravityRuntimeAdapter
-from app.modules.runtime.security import AUTHORIZED_ANTIGRAVITY_BINARY
+from app.modules.runtime.security import AUTHORIZED_ANTIGRAVITY_BINARY, build_antigravity_cli_args
 from app.modules.runtime.workspace import MissionWorkspaceManager
 from app.modules.skills.importer import compute_directory_sha256
 from app.repositories.organization_repository import OrganizationRepository
 from app.repositories.skill_repository import SkillRepository
 from app.repositories.user_repository import UserRepository
+from app.schemas.runtime import RuntimeInstructionRequest
 
 
 class _FakePipe:
@@ -180,7 +187,7 @@ async def test_antigravity_gateway_adapter_model_recovery_errors_and_no_secret_l
     )
     req = GatewayRequest(
         provider="antigravity",
-        model="claude-sonnet-5-5-low",
+        model="gemini-4-hydrogen-low",
         system_prompt="Tu es Awa.",
         messages=[GatewayMessage(role="user", content="Planifie l'API.")],
         retry_attempts=1,
@@ -195,7 +202,7 @@ async def test_antigravity_gateway_adapter_model_recovery_errors_and_no_secret_l
     )
     resp = await enabled_gw.generate_structured(req)
     assert resp.provider == "antigravity"
-    assert resp.model == "claude-sonnet-5-5-low"
+    assert resp.model == "gemini-4-hydrogen-low"
     assert resp.attempts_used == 2
     assert resp.usage.total_tokens == 180
     assert resp.external_conversation_id == "ext-conv-1"
@@ -205,7 +212,7 @@ async def test_antigravity_gateway_adapter_model_recovery_errors_and_no_secret_l
     assert "--sandbox" in argv
     assert "--disable-slash-commands" in argv
     assert "--no-server" in argv
-    assert "--model" in argv and "claude-sonnet-5-5-low" in argv
+    assert "--model" in argv and "gemini-4-hydrogen-low" in argv
     assert "--effort" in argv and "low" in argv
     assert "--dangerously-skip-permissions" not in argv
     assert "JWT_SECRET_KEY" not in captured_envs[0]
@@ -623,7 +630,7 @@ async def test_phase4_4_conversational_llm_multi_turn_isolation_sha256_errors_an
     assert st_resp.status_code == 200
     st_data = st_resp.json()
     assert st_data["provider"] == "antigravity"
-    assert st_data["model"] == "claude-sonnet-5-5-low"
+    assert st_data["model"] == "gemini-4-hydrogen-low"
     assert st_data["mission_runtime_enabled"] is False
 
     # Override dependency on the active api_client FastAPI instance
@@ -763,3 +770,168 @@ async def test_phase4_4_conversational_llm_multi_turn_isolation_sha256_errors_an
             await session.execute(select(AuditLog).where(AuditLog.action == "awa.llm.error"))
         ).scalars().all()
         assert len(llm_err_audits) >= 1
+
+
+def test_phase4_4_1_gemini_hydrogen_config_cli_flags_and_non_recursive_schema(
+    tmp_path: Path,
+) -> None:
+    """Validate Gemini Hydrogen defaults, strict Antigravity CLI flags, and non-recursive schema."""
+    settings = Settings(
+        APP_ENV="test",
+        DATABASE_URL="postgresql+asyncpg://u:p@127.0.0.1:5442/db",
+        REDIS_URL="redis://127.0.0.1:6380/0",
+        JWT_SECRET_KEY="x" * 32,
+        CEO_EMAIL="ceo@nexora.dev",
+        CEO_INITIAL_PASSWORD="StrongLocalPassword123!",
+        _env_file=None,
+    )
+    assert settings.AWA_PLANNER_PROVIDER == "antigravity"
+    assert settings.AWA_PLANNER_MODEL == "gemini-4-hydrogen-low"
+    assert settings.AWA_PLANNER_EFFORT == "low"
+    assert settings.ANTIGRAVITY_PLANNING_ENABLED is False
+    assert settings.ANTIGRAVITY_RUNTIME_ENABLED is False
+
+    # Reject unsupported planner provider or unsafe model token
+    with pytest.raises(ValidationError):
+        Settings(
+            APP_ENV="test",
+            DATABASE_URL="postgresql+asyncpg://u:p@127.0.0.1:5442/db",
+            REDIS_URL="redis://127.0.0.1:6380/0",
+            JWT_SECRET_KEY="x" * 32,
+            CEO_EMAIL="ceo@nexora.dev",
+            CEO_INITIAL_PASSWORD="StrongLocalPassword123!",
+            AWA_PLANNER_PROVIDER="unknown-cloud",
+            _env_file=None,
+        )
+    with pytest.raises(ValidationError):
+        Settings(
+            APP_ENV="test",
+            DATABASE_URL="postgresql+asyncpg://u:p@127.0.0.1:5442/db",
+            REDIS_URL="redis://127.0.0.1:6380/0",
+            JWT_SECRET_KEY="x" * 32,
+            CEO_EMAIL="ceo@nexora.dev",
+            CEO_INITIAL_PASSWORD="StrongLocalPassword123!",
+            AWA_PLANNER_MODEL="gemini-4-hydrogen-low --dangerously-skip-permissions",
+            _env_file=None,
+        )
+
+    # Verify generated JSON schema is non-recursive and contains zero anyOf nullable unions
+    schema = _ConversationalLlmPlanSchema.model_json_schema()
+    defs = schema.get("$defs") or {}
+    assert set(defs.keys()) == {"_LlmMissionDraftSchema", "_LlmSubtaskDraftSchema"}
+
+    def _walk(node: Any, seen_refs: tuple[str, ...] = ()) -> None:
+        if isinstance(node, dict):
+            assert "anyOf" not in node
+            ref = node.get("$ref")
+            if isinstance(ref, str):
+                assert ref not in seen_refs
+                def_name = ref.split("/")[-1]
+                assert def_name in defs
+                _walk(defs[def_name], seen_refs + (ref,))
+            for v in node.values():
+                _walk(v, seen_refs)
+        elif isinstance(node, list):
+            for item in node:
+                _walk(item, seen_refs)
+
+    _walk(schema)
+
+    # Verify exact Antigravity CLI flags built for gemini-4-hydrogen-low
+    ws_root = tmp_path / "workspaces"
+    ws_dir = ws_root / "awa-gemini"
+    (ws_dir / "work").mkdir(parents=True, exist_ok=True)
+    rt_req = RuntimeInstructionRequest(
+        prompt="Test",
+        agent_slug="awa",
+        workspace_path=ws_dir,
+        sandbox_enabled=True,
+        tool_permission="strict",
+        disable_slash_commands=True,
+        no_server=True,
+        use_plan_mode=False,
+        json_schema=schema,
+        model_name="gemini-4-hydrogen-low",
+        effort="low",
+    )
+    argv = build_antigravity_cli_args(
+        binary_path=AUTHORIZED_ANTIGRAVITY_BINARY,
+        request=rt_req,
+        workspaces_root=ws_root,
+    )
+    assert argv[0] == str(AUTHORIZED_ANTIGRAVITY_BINARY)
+    assert "--sandbox" in argv
+    assert "--no-server" in argv
+    assert "--disable-slash-commands" in argv
+    assert "--mode" not in argv
+    assert "--dangerously-skip-permissions" not in argv
+    assert argv[argv.index("--settings") + 1] == '{"toolPermission":"strict","agentMode":""}'
+    assert argv[argv.index("--model") + 1] == "gemini-4-hydrogen-low"
+    assert argv[argv.index("--effort") + 1] == "low"
+    assert "--json-schema" in argv
+
+    # Verify 1-level subtask schema converts to PlannedMissionDraft with APPROVED skill resolution
+    planner = LlmGatewayAwaPlanner(
+        gateway=_ControlledConversationalGateway(),
+        provider="antigravity",
+        model="gemini-4-hydrogen-low",
+        effort="low",
+    )
+    cand = ApprovedSkillCandidate(
+        skill_id=uuid.uuid4(),
+        slug="WebDev_API_agy",
+        name="WebDev_API_agy",
+        domain="development",
+        category="Backend",
+        score_total=92,
+        sha256_digest="a" * 64,
+        status="APPROVED",
+    )
+    res = planner._validate_and_sanitize_output(
+        raw_struct={
+            "request_assessment": "valid",
+            "detected_intent": "awa_plan:development",
+            "summary_reply": "Plan prêt avec sous-tâche.",
+            "targeted_departments": ["development"],
+            "selected_skill_slugs": ["WebDev_API_agy", "Unapproved_Fake_agy"],
+            "proposed_missions": [
+                {
+                    "ref_index": 0,
+                    "title": "Mission principale API",
+                    "description": "Backend FastAPI",
+                    "objective": "Livrer API",
+                    "department_slug": "development",
+                    "assigned_agent_slug": "moussa",
+                    "expected_result": "API prête",
+                    "selected_skill_slugs": ["WebDev_API_agy", "Unapproved_Fake_agy"],
+                    "subtasks": [
+                        {
+                            "ref_index": 1,
+                            "title": "Sous-tâche tests pytest",
+                            "description": "Écrire tests",
+                            "objective": "Valider API",
+                            "department_slug": "development",
+                            "assigned_agent_slug": "moussa",
+                            "expected_result": "Tests verts",
+                            "depends_on_indices": [],
+                            "selected_skill_slugs": ["WebDev_API_agy"],
+                        }
+                    ],
+                }
+            ],
+        },
+        by_slug={"WebDev_API_agy": cand},
+        is_simulated=False,
+        provider="antigravity",
+        model="gemini-4-hydrogen-low",
+        usage_dict={"total_tokens": 100},
+        external_conversation_id="ext-1",
+    )
+    assert res.model_name == "gemini-4-hydrogen-low"
+    assert len(res.proposed_missions) == 1
+    assert len(res.proposed_missions[0].subtasks) == 1
+    assert [s.slug for s in res.proposed_missions[0].selected_skills] == ["WebDev_API_agy"]
+    assert [s.slug for s in res.proposed_missions[0].subtasks[0].selected_skills] == [
+        "WebDev_API_agy"
+    ]
+    assert any("Unapproved_Fake_agy" in g for g in res.skill_gaps)

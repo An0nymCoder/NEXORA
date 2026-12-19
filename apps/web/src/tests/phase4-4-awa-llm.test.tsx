@@ -32,7 +32,7 @@ describe("Phase 4.4 Awa Conversational LLM Frontend", () => {
       identified_objectives: ["Créer plateforme SaaS"],
       identified_constraints: [],
       missing_information: ["Stack backend cible"],
-      planning_context: { provider: "antigravity", model: "claude-sonnet-5-5-low" },
+      planning_context: { provider: "antigravity", model: "gemini-4-hydrogen-low" },
       message_count: 2,
       drafts_count: 1,
       created_at: "2026-12-19T06:45:00Z",
@@ -53,11 +53,11 @@ describe("Phase 4.4 Awa Conversational LLM Frontend", () => {
       request_assessment: "incomplete",
       planner_mode: "antigravity_llm",
       provider_name: "antigravity",
-      model_name: "claude-sonnet-5-5-low",
+      model_name: "gemini-4-hydrogen-low",
       turn_type: "new_request",
       usage_stats: { total_tokens: 180 },
       ai_gateway_connected: true,
-      runtime_used: "antigravity:claude-sonnet-5-5-low",
+      runtime_used: "antigravity:gemini-4-hydrogen-low",
       tool_permission_policy: "strict",
       auto_execution_enabled: false,
       confidence_score: 0.45,
@@ -196,7 +196,7 @@ describe("Phase 4.4 Awa Conversational LLM Frontend", () => {
         return new Response(
           JSON.stringify({
             provider: "antigravity",
-            model: "claude-sonnet-5-5-low",
+            model: "gemini-4-hydrogen-low",
             effort: "low",
             planning_llm_enabled: false,
             mission_runtime_enabled: false,
@@ -240,7 +240,7 @@ describe("Phase 4.4 Awa Conversational LLM Frontend", () => {
 
     render(<AwaPlannerView userEmail="ceo@nexora.dev" />);
 
-    expect(await screen.findByText(/antigravity · claude-sonnet-5-5-low/i)).toBeInTheDocument();
+    expect(await screen.findByText(/antigravity · gemini-4-hydrogen-low/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Conversation LLM multi-tours/i }));
 

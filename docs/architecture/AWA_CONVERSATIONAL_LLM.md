@@ -20,7 +20,7 @@ CEO (/awa/plans — mode conversationnel)
 
 ## 2. Configuration LLM (aucun modèle ni fournisseur codé en dur)
 
-- **Variables principales** : `AI_DEFAULT_PROVIDER`, `AI_DEFAULT_MODEL`, `AWA_PLANNER_PROVIDER` (`antigravity`), `AWA_PLANNER_MODEL` (`claude-sonnet-5-5-low`), `AWA_PLANNER_EFFORT` (`low`), `AI_PLANNER_TIMEOUT_SECONDS` (`60`), `AI_PLANNER_RETRY_ATTEMPTS` (`2`), `AI_MAX_CONVERSATION_TURNS` (`12`).
+- **Variables principales** : `AI_DEFAULT_PROVIDER`, `AI_DEFAULT_MODEL`, `AWA_PLANNER_PROVIDER` (`antigravity`), `AWA_PLANNER_MODEL` (`gemini-4-hydrogen-low`), `AWA_PLANNER_EFFORT` (`low`), `AI_PLANNER_TIMEOUT_SECONDS` (`60`), `AI_PLANNER_RETRY_ATTEMPTS` (`2`), `AI_MAX_CONVERSATION_TURNS` (`12`).
 - **Séparation planification vs exécution** :
   - `ANTIGRAVITY_PLANNING_ENABLED` contrôle uniquement l'appel LLM conversationnel d'Awa.
   - `ANTIGRAVITY_RUNTIME_ENABLED` demeure strictement `false` pour l'exécution des missions.
