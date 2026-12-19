@@ -47,6 +47,10 @@ async def test_migrations_create_expected_tables_and_roundtrip(
         "mission_dependencies",
         "mission_logs",
         "runtime_sessions",
+        "skills",
+        "skill_import_logs",
+        "skill_review_history",
+        "mission_skill_selections",
         "alembic_version",
     }
     assert expected.issubset(tables)

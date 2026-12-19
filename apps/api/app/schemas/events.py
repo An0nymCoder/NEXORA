@@ -26,6 +26,11 @@ NexoraEventType = Literal[
     "runtime.error",
     "runtime.session_completed",
     "runtime.session_interrupted",
+    "skill.discovered",
+    "skill.imported",
+    "skill.analyzed",
+    "skill.status_changed",
+    "skill.distributed",
 ]
 
 

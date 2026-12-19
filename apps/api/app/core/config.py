@@ -64,6 +64,11 @@ class Settings(BaseSettings):
     RUNTIME_MAX_OUTPUT_BYTES: int = Field(default=524_288, ge=4096, le=10_485_760)
     RUNTIME_REQUIRED_TOOL_PERMISSION: Literal["strict"] = "strict"
 
+    EXTERNAL_SKILLS_ROOT: str = "/home/an0nymcoder/Documents/Skills"
+    SKILLS_ALLOWLIST_PATH: str = "skills/registry/allowlist.json"
+    SKILLS_QUARANTINE_ROOT: str = "var/skills_quarantine"
+    SKILLS_ALLOW_SCRIPT_EXECUTION: bool = False
+
     @field_validator("DATABASE_URL")
     @classmethod
     def validate_database_url(cls, value: str) -> str:
@@ -130,9 +135,36 @@ class Settings(BaseSettings):
             return candidate
         return REPO_ROOT / candidate
 
+    @field_validator("SKILLS_ALLOW_SCRIPT_EXECUTION")
+    @classmethod
+    def enforce_no_skill_script_execution(cls, value: bool) -> bool:
+        if value:
+            raise ValueError(
+                "SKILLS_ALLOW_SCRIPT_EXECUTION must remain False; skill scripts cannot execute."
+            )
+        return value
+
     @property
     def resolved_workspaces_root(self) -> Path:
         candidate = Path(self.NEXORA_WORKSPACES_ROOT)
+        if candidate.is_absolute():
+            return candidate.resolve()
+        return (REPO_ROOT / candidate).resolve()
+
+    @property
+    def resolved_external_skills_root(self) -> Path:
+        return Path(self.EXTERNAL_SKILLS_ROOT).resolve()
+
+    @property
+    def resolved_skills_allowlist_path(self) -> Path:
+        candidate = Path(self.SKILLS_ALLOWLIST_PATH)
+        if candidate.is_absolute():
+            return candidate.resolve()
+        return (REPO_ROOT / candidate).resolve()
+
+    @property
+    def resolved_skills_quarantine_root(self) -> Path:
+        candidate = Path(self.SKILLS_QUARANTINE_ROOT)
         if candidate.is_absolute():
             return candidate.resolve()
         return (REPO_ROOT / candidate).resolve()
