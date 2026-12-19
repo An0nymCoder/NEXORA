@@ -31,6 +31,9 @@ NexoraEventType = Literal[
     "skill.analyzed",
     "skill.status_changed",
     "skill.distributed",
+    "awa.plan_created",
+    "awa.draft_approved",
+    "awa.draft_rejected",
 ]
 
 

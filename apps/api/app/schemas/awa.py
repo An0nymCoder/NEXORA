@@ -1,0 +1,90 @@
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.modules.orchestration.planner import AwaAnalysisResult
+from app.schemas.missions import MissionSummary
+
+
+class AwaAnalyzeRequest(BaseModel):
+    """CEO request submitted to Awa's real planning engine."""
+
+    title: str | None = Field(default=None, max_length=200)
+    ceo_request: str = Field(..., min_length=2, max_length=8000)
+    conversation_context: str = Field(default="", max_length=4000)
+    conversation_id: uuid.UUID | None = None
+    use_runtime: bool = False
+
+    @field_validator("ceo_request")
+    @classmethod
+    def validate_ceo_request(cls, value: str) -> str:
+        stripped = value.strip()
+        if len(stripped) < 2:
+            raise ValueError("La demande CEO ne peut pas être vide.")
+        return stripped
+
+
+class AwaDraftDecisionRequest(BaseModel):
+    """CEO decision payload to approve or reject an Awa mission plan draft."""
+
+    reason: str = Field(default="Décision CEO validée.", min_length=2, max_length=2000)
+    project_skills_to_workspaces: bool = True
+
+
+class AwaPlanDraftSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    organization_id: uuid.UUID
+    conversation_id: uuid.UUID | None
+    source_message_id: uuid.UUID | None
+    created_by_user_id: uuid.UUID
+    reviewed_by_user_id: uuid.UUID | None
+    title: str
+    ceo_request: str
+    status: str
+    request_assessment: str
+    planner_mode: str
+    ai_gateway_connected: bool
+    runtime_used: str | None
+    tool_permission_policy: str
+    auto_execution_enabled: bool
+    confidence_score: float
+    overall_complexity: str
+    targeted_departments: list[str]
+    objectives: list[str]
+    constraints: list[str]
+    deliverables: list[str]
+    missing_information: list[str]
+    clarification_questions: list[str]
+    sensitive_actions_detected: list[str]
+    required_competencies: list[str]
+    selected_approved_skills: list[dict[str, Any]]
+    skill_gaps: list[str]
+    created_mission_ids: list[str]
+    review_reason: str
+    reviewed_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class AwaPlanDraftDetail(AwaPlanDraftSummary):
+    conversation_context: str
+    analysis: AwaAnalysisResult
+
+
+class AwaDraftListResponse(BaseModel):
+    items: list[AwaPlanDraftDetail]
+    total: int
+    counts_by_status: dict[str, int]
+
+
+class AwaDraftApproveResponse(BaseModel):
+    draft: AwaPlanDraftDetail
+    created_missions: list[MissionSummary]
+    projected_skills_count: int = 0
+    auto_execution_triggered: bool = False

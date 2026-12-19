@@ -1,0 +1,100 @@
+from __future__ import annotations
+
+import uuid
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query, Request, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings, get_settings
+from app.database.models.user import User
+from app.database.session import get_db_session
+from app.modules.identity.permissions import require_permission
+from app.schemas.awa import (
+    AwaAnalyzeRequest,
+    AwaDraftApproveResponse,
+    AwaDraftDecisionRequest,
+    AwaDraftListResponse,
+    AwaPlanDraftDetail,
+)
+from app.services.awa_planning_service import AwaPlanningService
+
+router = APIRouter(prefix="/awa", tags=["awa"])
+
+
+@router.post(
+    "/analyze",
+    response_model=AwaPlanDraftDetail,
+    status_code=status.HTTP_201_CREATED,
+)
+async def analyze_ceo_request(
+    payload: AwaAnalyzeRequest,
+    request: Request,
+    current_user: Annotated[User, Depends(require_permission("awa:analyze"))],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AwaPlanDraftDetail:
+    """Analyze a CEO request and persist a structured plan draft (zero execution)."""
+    service = AwaPlanningService(session=session, settings=settings)
+    client_ip = request.client.host if request.client else None
+    return await service.analyze_and_create_draft(
+        payload=payload, actor=current_user, ip_address=client_ip
+    )
+
+
+@router.get("/drafts", response_model=AwaDraftListResponse)
+async def list_awa_drafts(
+    _current_user: Annotated[User, Depends(require_permission("awa:read"))],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    status_filter: Annotated[str | None, Query(alias="status")] = None,
+) -> AwaDraftListResponse:
+    """List persisted Awa structured plan drafts."""
+    service = AwaPlanningService(session=session, settings=settings)
+    return await service.list_drafts(status_filter=status_filter)
+
+
+@router.get("/drafts/{draft_id}", response_model=AwaPlanDraftDetail)
+async def get_awa_draft(
+    draft_id: uuid.UUID,
+    _current_user: Annotated[User, Depends(require_permission("awa:read"))],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AwaPlanDraftDetail:
+    """Fetch a single persisted Awa plan draft."""
+    service = AwaPlanningService(session=session, settings=settings)
+    return await service.get_draft(draft_id=draft_id)
+
+
+@router.post("/drafts/{draft_id}/approve", response_model=AwaDraftApproveResponse)
+async def approve_awa_draft(
+    draft_id: uuid.UUID,
+    payload: AwaDraftDecisionRequest,
+    request: Request,
+    current_user: Annotated[User, Depends(require_permission("awa:approve"))],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AwaDraftApproveResponse:
+    """CEO-only validation: materializes draft into persisted missions without auto-executing."""
+    service = AwaPlanningService(session=session, settings=settings)
+    client_ip = request.client.host if request.client else None
+    return await service.approve_draft(
+        draft_id=draft_id, payload=payload, actor=current_user, ip_address=client_ip
+    )
+
+
+@router.post("/drafts/{draft_id}/reject", response_model=AwaPlanDraftDetail)
+async def reject_awa_draft(
+    draft_id: uuid.UUID,
+    payload: AwaDraftDecisionRequest,
+    request: Request,
+    current_user: Annotated[User, Depends(require_permission("awa:approve"))],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AwaPlanDraftDetail:
+    """CEO-only refusal of an Awa mission plan draft."""
+    service = AwaPlanningService(session=session, settings=settings)
+    client_ip = request.client.host if request.client else None
+    return await service.reject_draft(
+        draft_id=draft_id, payload=payload, actor=current_user, ip_address=client_ip
+    )

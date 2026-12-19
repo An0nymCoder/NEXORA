@@ -5,6 +5,7 @@ from app.database.models.department import Department
 from app.database.models.event import EventRecord
 from app.database.models.mission import Mission, MissionDependency, MissionLog
 from app.database.models.organization import Organization
+from app.database.models.plan_draft import AwaPlanDraft
 from app.database.models.rbac import Permission, Role, RolePermission, UserRole
 from app.database.models.runtime_session import RuntimeSession
 from app.database.models.skill import (
@@ -18,6 +19,7 @@ from app.database.models.user import User
 __all__ = [
     "User",
     "Organization",
+    "AwaPlanDraft",
     "Department",
     "Agent",
     "AuditLog",

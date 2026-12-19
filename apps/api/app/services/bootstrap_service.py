@@ -36,6 +36,9 @@ _PERMISSION_DEFINITIONS: dict[str, str] = {
     "mission:delegate": "Déléguer une mission aux responsables de département",
     "mission:transition": "Faire évoluer le statut des missions et valider les transitions",
     "runtime:read": "Consulter l'état et l'historique du runtime Antigravity",
+    "awa:read": "Consulter les analyses et brouillons de plans d'Awa",
+    "awa:analyze": "Soumettre une demande d'analyse et de planification à Awa",
+    "awa:approve": "Approuver ou refuser un brouillon de mission d'Awa (réservé CEO)",
     "skill:read": "Découvrir et consulter le catalogue des skills",
     "skill:import": "Importer des skills autorisés en quarantaine",
     "skill:analyze": "Exécuter l'analyse statique et le scoring des skills",
@@ -56,6 +59,7 @@ _ROLE_PERMISSIONS_MAP: dict[str, list[str]] = {
         "conversation:read",
         "mission:read",
         "runtime:read",
+        "awa:read",
         "skill:read",
     ],
     # AI agents never hold human/governance admin permissions

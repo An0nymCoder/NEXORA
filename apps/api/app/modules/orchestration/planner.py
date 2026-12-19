@@ -1,9 +1,40 @@
 from __future__ import annotations
 
+import uuid
 from abc import ABC, abstractmethod
 from typing import Literal
 
 from pydantic import BaseModel, Field
+
+
+class SelectedApprovedSkillRef(BaseModel):
+    """Reference to an APPROVED Skill Manager entry attached to a mission draft."""
+
+    skill_id: uuid.UUID
+    slug: str
+    name: str
+    domain: str
+    category: str = ""
+    score_total: int = Field(default=0, ge=0, le=100)
+    sha256_digest: str
+    selection_reason: str = ""
+
+
+class ApprovedSkillCandidate(BaseModel):
+    """Read-only projection of a verified APPROVED skill passed to Awa's planner."""
+
+    skill_id: uuid.UUID
+    slug: str
+    name: str
+    description: str = ""
+    domain: str
+    category: str = ""
+    tags: list[str] = Field(default_factory=list)
+    compatible_departments: list[str] = Field(default_factory=list)
+    score_total: int = Field(default=0, ge=0, le=100)
+    sha256_digest: str
+    status: str = "APPROVED"
+    source_modified_detected: bool = False
 
 
 class PlannedMissionDraft(BaseModel):
@@ -25,24 +56,47 @@ class PlannedMissionDraft(BaseModel):
     approval_reason: str | None = None
     depends_on_indices: list[int] = Field(default_factory=list)
     subtasks: list[PlannedMissionDraft] = Field(default_factory=list)
+    complexity: Literal["low", "medium", "high", "critical"] = "medium"
+    estimated_effort: str = "standard"
+    required_competencies: list[str] = Field(default_factory=list)
+    selected_skills: list[SelectedApprovedSkillRef] = Field(default_factory=list)
+    constraints: list[str] = Field(default_factory=list)
 
 
 class AwaAnalysisResult(BaseModel):
     """Structured coordination analysis returned by Awa (decoupled from AI provider)."""
 
-    planner_mode: Literal["controlled_simulation", "ai_gateway"] = "controlled_simulation"
+    planner_mode: Literal[
+        "controlled_simulation",
+        "ai_gateway",
+        "structured_planner",
+        "antigravity_runtime",
+    ] = "controlled_simulation"
     ai_gateway_connected: bool = False
+    request_assessment: Literal["valid", "ambiguous", "incomplete"] = "valid"
+    confidence_score: float = Field(default=1.0, ge=0.0, le=1.0)
     detected_intent: str
     summary_reply: str
     targeted_departments: list[str]
+    objectives: list[str] = Field(default_factory=list)
+    constraints: list[str] = Field(default_factory=list)
+    deliverables: list[str] = Field(default_factory=list)
     missing_information: list[str]
+    clarification_questions: list[str] = Field(default_factory=list)
     sensitive_actions_detected: list[str]
+    required_competencies: list[str] = Field(default_factory=list)
+    selected_approved_skills: list[SelectedApprovedSkillRef] = Field(default_factory=list)
+    skill_gaps: list[str] = Field(default_factory=list)
+    overall_complexity: Literal["low", "medium", "high", "critical"] = "medium"
+    runtime_used: str | None = None
+    tool_permission_policy: Literal["strict"] = "strict"
+    auto_execution_enabled: bool = False
     proposed_missions: list[PlannedMissionDraft]
     dispatched: bool = False
 
 
 class PlannerPort(ABC):
-    """Clean port separating Awa orchestration from Phase 4 AI Gateway implementations."""
+    """Clean port separating Awa orchestration from planning engine implementations."""
 
     @abstractmethod
     async def analyze_request(
@@ -50,6 +104,7 @@ class PlannerPort(ABC):
         *,
         ceo_message: str,
         conversation_context: str = "",
+        approved_skills: list[ApprovedSkillCandidate] | None = None,
     ) -> AwaAnalysisResult:
         """Analyze a CEO message and return a schema-validated coordination proposal."""
 
@@ -62,6 +117,7 @@ class ControlledCoordinatorPlanner(PlannerPort):
         *,
         ceo_message: str,
         conversation_context: str = "",
+        approved_skills: list[ApprovedSkillCandidate] | None = None,
     ) -> AwaAnalysisResult:
         text = ceo_message.strip()
         lower = text.lower()
