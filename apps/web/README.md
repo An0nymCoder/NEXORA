@@ -2,12 +2,16 @@
 
 - **Stack** : Next.js 15 (App Router), React 19, TypeScript strict, Tailwind CSS, Framer Motion, Vitest.
 - **Port local dédié** : `3200` (`127.0.0.1`).
-- **Pages Phases 1 à 3** :
+- **Pages Phases 1 à 4** :
   - `/login`, `/profile`
   - `/dashboard` : organigramme hiérarchique, santé services, suivi opérationnel réel des missions, accès Awa et flux SSE.
-  - `/awa` : conversations persistées avec Awa, propositions de plans structurés (`Simulation contrôlée Phase 3`), création/délégation de missions et rapport factuel.
-  - `/missions` et `/missions/[id]` : centre de missions filtrable, machine à états, dépendances/sous-tâches, livrables et historique.
-  - `/organization`, `/departments/[id]`, `/agents/[id]`, `/audit`.
+  - `/awa`, `/awa/plans`, `/missions`, `/missions/[id]`, `/organization`, `/departments/[id]`, `/agents/[id]`, `/audit`, `/skills`.
+- **Pages Phase 5** :
+  - `/supervision` : supervision des orchestrations/vagues, attribution des leads, compteurs réels.
+  - `/collaboration` : messages inter-agents structurés et demandes de collaboration.
+  - `/workflows` : étapes DAG, transitions de préparation et historique.
+  - `/governance` : demandes CEO, décisions et actions mission (bloquer/débloquer/annuler).
+  - Toutes les vues consomment les routes BFF same-origin sous `/api/*` et le flux SSE.
 
 ## Commandes
 

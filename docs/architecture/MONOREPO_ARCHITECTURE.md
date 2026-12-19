@@ -11,7 +11,7 @@ NEXORA démarre sous la forme d'un **monolithe modulaire** déployable simplemen
 | `apps/web/` | Interface CEO, dashboards, bureau virtuel | Next.js, React, TypeScript | Phase 1 (2D/listes) -> Phase 7 (3D) |
 | `apps/api/` | Point d'entrée HTTP `/api/v1` et flux SSE | Python, FastAPI | Phase 1 |
 | `core/` | Modules métier du monolithe (8 domaines) | Python modulaire | Phases 1 à 5 |
-| `agents/` | Définitions et fiches de rôle des agents | YAML / JSON versionnés | Phase 1 (5 leads) -> Phase 5 (23) |
+| `agents/` | Définitions et fiches de rôle des agents | YAML / JSON versionnés | Phase 1 (5 leads actifs) ; Phase 2 (18 spécialistes désactivés, jamais activés en Phase 5) |
 | `workers/` | Exécution asynchrone et Local Runtime Ubuntu | Python workers isolés | Phase 6 |
 | `infrastructure/` | DB, Redis, stockage S3/MinIO, Docker | SQL, compose, config | Phase 1 |
 | `skills/` | Catalogue, allowlist et politiques du Skill Manager | JSON / politiques | Phase 4 |

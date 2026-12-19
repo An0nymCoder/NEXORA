@@ -61,3 +61,15 @@ Toutes les variables sont regroupées dans `.env.example` avec des valeurs local
 > **Règle de sécurité :** aucune variable préfixée par `NEXT_PUBLIC_` ne doit contenir de secret, jeton ou clé API.
 
 > **Lint Ruff (AUD-08)** : les 8 erreurs E501 préexistantes des migrations 0001–0003 sont traitées par une dérogation `per-file-ignores` limitée à E501 et à ces trois fichiers (`apps/api/pyproject.toml`). Les migrations déjà appliquées sont immuables ; le code applicatif et les migrations 0004+ restent soumis à la règle des 100 colonnes.
+
+## Phase 5 — Aucune nouvelle variable
+
+La Phase 5 (collaboration, orchestration, délégation, workflows, gouvernance, supervision) ne
+nécessite aucune nouvelle variable d'environnement. Elle réutilise `DATABASE_URL`, `REDIS_URL`
+et la configuration JWT/session existante. Les deux drapeaux suivants restent strictement à
+`false` et ne sont jamais modifiés par le code Phase 5 :
+
+```dotenv
+ANTIGRAVITY_RUNTIME_ENABLED=false
+ANTIGRAVITY_PLANNING_ENABLED=false
+```

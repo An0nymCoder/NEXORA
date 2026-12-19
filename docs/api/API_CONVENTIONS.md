@@ -44,3 +44,27 @@
 - **Codes budgétaires** (`POST /awa/conversations`, `POST /awa/conversations/{id}/messages`) : `429` budget USD ou limite de tokens atteints ; `409` budget USD actif sans tarification fiable pour le modèle ; `403` override fournisseur/modèle/effort non autorisé ; `502/503/504` erreurs fournisseur (la réservation est alors libérée).
 - **`GET /awa/llm/status`** : ajoute `monthly_token_limit`, `budget_protection` (`disabled|usd|tokens|usd+tokens`), `client_override_allowed` et `monthly_usage` (`period_month`, `total_tokens`, `reserved_tokens`, `reserved_usd`, `estimated_cost_usd` — `null` si indisponible —, `cost_status` ∈ `no_usage|local_free|known|estimated|partial|unavailable`, `unknown_cost_calls`).
 - **Brouillons** : les sous-tâches portent `depends_on_mission_indices` (missions principales externes) en plus de `depends_on_indices` (frères). `POST /awa/drafts/{id}/approve` renvoie `409` pour un graphe incohérent, sans créer de mission.
+
+## 5. Phase 5 — Collaboration, Orchestration, Workflows & Gouvernance
+
+- **Ressources** : `/api/v1/orchestrations`, `/api/v1/assignments`, `/api/v1/messages`,
+  `/api/v1/collaborations`, `/api/v1/workflows`, `/api/v1/governance`, `/api/v1/supervision`.
+- **Idempotence** : `idempotency_key` en corps JSON (et en-tête `Idempotency-Key` pour
+  `POST /orchestrations`). Les rejeux ne dupliquent ni orchestration, ni attribution, ni
+  message, ni collaboration, ni transition de workflow.
+- **Erreurs métier** :
+  - `409` : mission non approuvée, cycle DAG, absence de lead, agent indisponible, skills non
+    approuvés, déblocage prématuré, ressource déjà traitée, **état d'exécution ciblé**
+    (`IN_PROGRESS`, `COMPLETED`, `FAILED`).
+  - `403` : permission absente, action non-CEO, usurpation d'agent, spécialiste désactivé,
+    changement inter-département sans validation CEO, ressource d'une autre organisation.
+  - `400` : payload structuré contenant une clé interdite (permissions, rôles, exécution...).
+- **Temps réel Phase 5** : `orchestration.created`, `orchestration.updated`, `task.assigned`,
+  `task.reassigned`, `task.ready`, `task.blocked`, `collaboration.requested`,
+  `collaboration.accepted`, `collaboration.rejected`, `agent.message.created`,
+  `workflow.created`, `workflow.blocked`, `workflow.transitioned`,
+  `governance.approval_required`, `governance.approved`, `governance.rejected`,
+  `mission.cancelled`.
+- **Documentation détaillée** :
+  `docs/architecture/PHASE5_ORCHESTRATION_COLLABORATION.md` et
+  `docs/specifications/PHASE5_API_MODEL_PERMISSIONS.md`.
