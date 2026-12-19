@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextvars
 import json
 import logging
+import re
 import sys
 from datetime import UTC, datetime
 from typing import Any
@@ -35,6 +36,18 @@ def redact_sensitive(data: dict[str, Any]) -> dict[str, Any]:
         else:
             sanitized[key] = value
     return sanitized
+
+
+def redact_text(text: str) -> str:
+    """Redact potential bearer tokens, API keys, or secret assignments from free text."""
+    redacted = re.sub(r"(?i)(bearer\s+)[a-z0-9._\-]+", r"\1***REDACTED***", text)
+    redacted = re.sub(r"\bsk-[a-zA-Z0-9_\-]{10,}\b", "***REDACTED***", redacted)
+    redacted = re.sub(r"\bAIza[0-9A-Za-z\-_]{10,}\b", "***REDACTED***", redacted)
+    return re.sub(
+        r"(?i)\b(password|secret|token|api_key|jwt_secret_key)\s*[:=]\s*\S+",
+        r"\1=***REDACTED***",
+        redacted,
+    )
 
 
 class JsonLogFormatter(logging.Formatter):

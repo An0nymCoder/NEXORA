@@ -13,6 +13,7 @@ from app.database.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
     from app.database.models.mission import Mission
+    from app.database.models.plan_draft import AwaPlanDraft
 
 
 class Conversation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -45,6 +46,11 @@ class Conversation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
     context_summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    analysis_state: Mapped[str] = mapped_column(String(32), nullable=False, default="idle")
+    identified_objectives: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    identified_constraints: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    missing_information: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    planning_context: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
 
     messages: Mapped[list[ConversationMessage]] = relationship(
         back_populates="conversation",
@@ -53,6 +59,9 @@ class Conversation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     missions: Mapped[list[Mission]] = relationship(
         back_populates="conversation",
+    )
+    plan_drafts: Mapped[list[AwaPlanDraft]] = relationship(
+        order_by="AwaPlanDraft.created_at.desc()",
     )
 
 

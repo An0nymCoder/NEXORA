@@ -7,6 +7,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.modules.orchestration.planner import AwaAnalysisResult
+from app.schemas.conversations import ConversationMessageItem
 from app.schemas.missions import MissionSummary
 
 
@@ -49,6 +50,10 @@ class AwaPlanDraftSummary(BaseModel):
     status: str
     request_assessment: str
     planner_mode: str
+    provider_name: str | None = None
+    model_name: str | None = None
+    turn_type: str = "new_request"
+    usage_stats: dict[str, Any] = Field(default_factory=dict)
     ai_gateway_connected: bool
     runtime_used: str | None
     tool_permission_policy: str
@@ -88,3 +93,54 @@ class AwaDraftApproveResponse(BaseModel):
     created_missions: list[MissionSummary]
     projected_skills_count: int = 0
     auto_execution_triggered: bool = False
+
+
+class AwaLlmStatusResponse(BaseModel):
+    provider: str
+    model: str
+    effort: str
+    planning_llm_enabled: bool
+    mission_runtime_enabled: bool
+    retry_attempts: int
+    timeout_seconds: int
+    max_conversation_turns: int
+    available_providers: list[str]
+
+
+class AwaConversationCreateRequest(BaseModel):
+    title: str = Field(..., min_length=2, max_length=200)
+    initial_message: str | None = Field(default=None, min_length=2, max_length=8000)
+    provider: str | None = Field(default=None, min_length=2, max_length=64)
+    model: str | None = Field(default=None, min_length=2, max_length=120)
+    generate_plan: bool = False
+
+
+class AwaConversationMessageRequest(BaseModel):
+    content: str = Field(..., min_length=2, max_length=8000)
+    provider: str | None = Field(default=None, min_length=2, max_length=64)
+    model: str | None = Field(default=None, min_length=2, max_length=120)
+    generate_plan: bool = False
+
+
+class AwaConversationSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    title: str
+    status: str
+    context_summary: str
+    analysis_state: str
+    identified_objectives: list[str]
+    identified_constraints: list[str]
+    missing_information: list[str]
+    planning_context: dict[str, Any]
+    message_count: int = 0
+    drafts_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
+class AwaConversationDetailResponse(BaseModel):
+    conversation: AwaConversationSummary
+    messages: list[ConversationMessageItem]
+    drafts: list[AwaPlanDraftDetail]

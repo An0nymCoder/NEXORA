@@ -2,39 +2,62 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.core.logging import correlation_id_ctx
+from app.core.logging import correlation_id_ctx, redact_text
 from app.database.models.agent import Agent
+from app.database.models.conversation import Conversation, ConversationMessage
 from app.database.models.plan_draft import AwaPlanDraft
-from app.database.models.skill import Skill
+from app.database.models.skill import Skill, SkillReviewHistory
 from app.database.models.user import User
+from app.modules.ai_gateway import (
+    GatewayError,
+    GatewayMessage,
+    LlmGatewayPort,
+    build_planning_gateway,
+)
 from app.modules.events.event_manager import persist_event, publish_event_to_redis
 from app.modules.orchestration.awa_planner import AwaIntelligentPlanner
+from app.modules.orchestration.llm_planner import LlmGatewayAwaPlanner, classify_turn_type
 from app.modules.orchestration.planner import (
     ApprovedSkillCandidate,
     AwaAnalysisResult,
     PlannerPort,
 )
+from app.modules.skills.importer import (
+    SkillImportError,
+    SkillSecurityError,
+    compute_directory_sha256,
+)
 from app.repositories.audit_repository import AuditRepository
+from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.organization_repository import OrganizationRepository
 from app.repositories.plan_draft_repository import PlanDraftRepository
 from app.repositories.skill_repository import SkillRepository
 from app.schemas.awa import (
     AwaAnalyzeRequest,
+    AwaConversationCreateRequest,
+    AwaConversationDetailResponse,
+    AwaConversationMessageRequest,
+    AwaConversationSummary,
     AwaDraftApproveResponse,
     AwaDraftDecisionRequest,
     AwaDraftListResponse,
+    AwaLlmStatusResponse,
     AwaPlanDraftDetail,
 )
+from app.schemas.conversations import ConversationMessageItem
 from app.schemas.events import EventEnvelope
 from app.schemas.missions import MissionCreateRequest, MissionSummary
 from app.services.mission_service import MissionService
 from app.services.skill_service import SkillService
+
+_SUPPORTED_PROVIDERS = {"antigravity", "ollama"}
 
 _DOMAIN_DEPARTMENT_MAP: dict[str, list[str]] = {
     "development": ["development"],
@@ -55,11 +78,14 @@ class AwaPlanningService:
         settings: Settings,
         planner: PlannerPort | None = None,
         runtime_planner: PlannerPort | None = None,
+        llm_gateway: LlmGatewayPort | None = None,
     ) -> None:
         self.session = session
         self.settings = settings
         self.planner: PlannerPort = planner or AwaIntelligentPlanner()
         self.runtime_planner: PlannerPort | None = runtime_planner
+        self.llm_gateway: LlmGatewayPort | None = llm_gateway
+        self.conversations = ConversationRepository(session)
         self.drafts = PlanDraftRepository(session)
         self.skills = SkillRepository(session)
         self.org_repo = OrganizationRepository(session)
@@ -84,14 +110,58 @@ class AwaPlanningService:
 
     async def _load_verified_approved_skills(
         self, org_id: uuid.UUID
-    ) -> list[ApprovedSkillCandidate]:
+    ) -> tuple[list[ApprovedSkillCandidate], list[str]]:
+        """Load ONLY APPROVED skills whose quarantine copy passes live SHA-256 verification."""
         rows: list[Skill] = await self.skills.list_skills(
             organization_id=org_id, status="APPROVED", limit=500
         )
+        q_root = self.settings.resolved_skills_quarantine_root
         candidates: list[ApprovedSkillCandidate] = []
+        warnings: list[str] = []
+
         for sk in rows:
             if sk.status != "APPROVED" or sk.source_modified_detected:
                 continue
+
+            if not sk.quarantine_path:
+                warnings.append(f"Skill '{sk.slug}' exclu : copie de quarantaine non renseignée.")
+                continue
+
+            q_path = Path(sk.quarantine_path)
+            if not q_path.exists():
+                warnings.append(f"Skill '{sk.slug}' exclu : copie de quarantaine absente.")
+                continue
+
+            if q_path.resolve(strict=False).is_relative_to(q_root):
+                try:
+                    digest, _inv, _has, _scripts = compute_directory_sha256(
+                        q_path, root_boundary=q_root
+                    )
+                except (SkillSecurityError, SkillImportError) as exc:
+                    warnings.append(
+                        f"Skill '{sk.slug}' exclu : contrôle d'intégrité échoué ({exc})."
+                    )
+                    continue
+
+                if digest != sk.sha256_digest:
+                    sk.source_modified_detected = True
+                    sk.status = "QUARANTINED"
+                    self.session.add(
+                        SkillReviewHistory(
+                            skill_id=sk.id,
+                            from_status="APPROVED",
+                            to_status="QUARANTINED",
+                            actor_user_id=None,
+                            reason="Divergence SHA-256 détectée lors de la sélection Awa.",
+                            sha256_at_review=digest,
+                            risk_level_at_review=sk.risk_level,
+                        )
+                    )
+                    warnings.append(
+                        f"Skill '{sk.slug}' exclu et rétrogradé en QUARANTINED (SHA-256 modifié)."
+                    )
+                    continue
+
             candidates.append(
                 ApprovedSkillCandidate(
                     skill_id=sk.id,
@@ -108,7 +178,7 @@ class AwaPlanningService:
                     source_modified_detected=sk.source_modified_detected,
                 )
             )
-        return candidates
+        return candidates, warnings
 
     def _serialize_draft(self, draft: AwaPlanDraft) -> AwaPlanDraftDetail:
         analysis = AwaAnalysisResult.model_validate(draft.analysis_payload)
@@ -125,6 +195,10 @@ class AwaPlanningService:
             status=draft.status,
             request_assessment=draft.request_assessment,
             planner_mode=draft.planner_mode,
+            provider_name=draft.provider_name,
+            model_name=draft.model_name,
+            turn_type=draft.turn_type,
+            usage_stats=dict(draft.usage_stats or {}),
             ai_gateway_connected=draft.ai_gateway_connected,
             runtime_used=draft.runtime_used,
             tool_permission_policy=draft.tool_permission_policy,
@@ -170,7 +244,7 @@ class AwaPlanningService:
                 )
             chosen_planner = self.runtime_planner
 
-        approved_skills = await self._load_verified_approved_skills(org_id)
+        approved_skills, _warnings = await self._load_verified_approved_skills(org_id)
         analysis = await chosen_planner.analyze_request(
             ceo_message=payload.ceo_request,
             conversation_context=payload.conversation_context,
@@ -456,6 +530,12 @@ class AwaPlanningService:
         draft.review_reason = payload.reason.strip()
         draft.created_mission_ids = [str(m.id) for m in created_all]
 
+        if draft.conversation_id is not None:
+            conv = await self.conversations.get_by_id(draft.conversation_id)
+            if conv is not None:
+                conv.analysis_state = "approved"
+                conv.updated_at = datetime.now(UTC)
+
         corr_id = correlation_id_ctx.get()
         await self.audit.record(
             actor_user_id=actor.id,
@@ -538,6 +618,12 @@ class AwaPlanningService:
         draft.reviewed_at = datetime.now(UTC)
         draft.review_reason = payload.reason.strip()
 
+        if draft.conversation_id is not None:
+            conv = await self.conversations.get_by_id(draft.conversation_id)
+            if conv is not None:
+                conv.analysis_state = "rejected"
+                conv.updated_at = datetime.now(UTC)
+
         corr_id = correlation_id_ctx.get()
         await self.audit.record(
             actor_user_id=actor.id,
@@ -563,3 +649,410 @@ class AwaPlanningService:
         await self.session.refresh(draft)
         await publish_event_to_redis(ev, self.settings)
         return self._serialize_draft(draft)
+
+    def get_llm_status(self) -> AwaLlmStatusResponse:
+        """Return configured AI Gateway provider/model and safety locks without calling LLM."""
+        return AwaLlmStatusResponse(
+            provider=self.settings.AWA_PLANNER_PROVIDER,
+            model=self.settings.AWA_PLANNER_MODEL,
+            effort=self.settings.AWA_PLANNER_EFFORT,
+            planning_llm_enabled=self.settings.ANTIGRAVITY_PLANNING_ENABLED,
+            mission_runtime_enabled=self.settings.ANTIGRAVITY_RUNTIME_ENABLED,
+            retry_attempts=self.settings.AI_PLANNER_RETRY_ATTEMPTS,
+            timeout_seconds=self.settings.AI_PLANNER_TIMEOUT_SECONDS,
+            max_conversation_turns=self.settings.AI_MAX_CONVERSATION_TURNS,
+            available_providers=sorted(_SUPPORTED_PROVIDERS),
+        )
+
+    async def _to_conv_summary(self, conv: Conversation) -> AwaConversationSummary:
+        msg_count = await self.conversations.count_messages(conv.id)
+        drafts_rows = await self.drafts.list_drafts(
+            organization_id=conv.organization_id,
+            conversation_id=conv.id,
+            limit=50,
+        )
+        return AwaConversationSummary(
+            id=conv.id,
+            title=conv.title,
+            status=conv.status,
+            context_summary=conv.context_summary,
+            analysis_state=conv.analysis_state,
+            identified_objectives=list(conv.identified_objectives or []),
+            identified_constraints=list(conv.identified_constraints or []),
+            missing_information=list(conv.missing_information or []),
+            planning_context=dict(conv.planning_context or {}),
+            message_count=msg_count,
+            drafts_count=len(drafts_rows),
+            created_at=conv.created_at,
+            updated_at=conv.updated_at,
+        )
+
+    async def list_awa_conversations(self, *, owner: User) -> list[AwaConversationSummary]:
+        rows = await self.conversations.list_by_owner(owner.id)
+        return [await self._to_conv_summary(c) for c in rows]
+
+    async def get_awa_conversation_detail(
+        self, *, conversation_id: uuid.UUID, owner: User
+    ) -> AwaConversationDetailResponse:
+        conv = await self.conversations.get_by_id(conversation_id)
+        if conv is None or conv.owner_user_id != owner.id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Conversation introuvable."
+            )
+        msgs = await self.conversations.list_messages(conv.id)
+        drafts_rows = await self.drafts.list_drafts(
+            organization_id=conv.organization_id,
+            conversation_id=conv.id,
+            limit=50,
+        )
+        return AwaConversationDetailResponse(
+            conversation=await self._to_conv_summary(conv),
+            messages=[ConversationMessageItem.model_validate(m) for m in msgs],
+            drafts=[self._serialize_draft(d) for d in drafts_rows],
+        )
+
+    async def create_awa_conversation(
+        self,
+        *,
+        payload: AwaConversationCreateRequest,
+        owner: User,
+        ip_address: str | None = None,
+    ) -> AwaConversationDetailResponse:
+        org_id, awa = await self._require_org_and_awa()
+        corr_id = correlation_id_ctx.get()
+
+        conv = Conversation(
+            organization_id=org_id,
+            owner_user_id=owner.id,
+            agent_id=awa.id,
+            title=payload.title.strip(),
+            status="active",
+            context_summary="",
+            analysis_state="idle",
+            identified_objectives=[],
+            identified_constraints=[],
+            missing_information=[],
+            planning_context={
+                "provider": (
+                    payload.provider or self.settings.AWA_PLANNER_PROVIDER
+                ).strip().lower(),
+                "model": (payload.model or self.settings.AWA_PLANNER_MODEL).strip(),
+                "turn_count": 0,
+            },
+        )
+        self.session.add(conv)
+        await self.session.flush()
+
+        await self.audit.record(
+            actor_user_id=owner.id,
+            actor_type="user",
+            action="awa.conversation.created",
+            target_type="conversation",
+            target_id=str(conv.id),
+            status="success",
+            correlation_id=corr_id,
+            ip_address=ip_address,
+            details={"title": conv.title},
+        )
+        await self.session.commit()
+        await self.session.refresh(conv)
+
+        if payload.initial_message:
+            return await self.send_awa_conversation_message(
+                conversation_id=conv.id,
+                payload=AwaConversationMessageRequest(
+                    content=payload.initial_message,
+                    provider=payload.provider,
+                    model=payload.model,
+                    generate_plan=payload.generate_plan,
+                ),
+                owner=owner,
+                ip_address=ip_address,
+            )
+
+        return await self.get_awa_conversation_detail(conversation_id=conv.id, owner=owner)
+
+    async def send_awa_conversation_message(
+        self,
+        *,
+        conversation_id: uuid.UUID,
+        payload: AwaConversationMessageRequest,
+        owner: User,
+        ip_address: str | None = None,
+    ) -> AwaConversationDetailResponse:
+        conv = await self.conversations.get_by_id(conversation_id)
+        if conv is None or conv.owner_user_id != owner.id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Conversation introuvable."
+            )
+
+        org_id, awa = await self._require_org_and_awa()
+        prior_messages = await self.conversations.list_messages(conv.id)
+        max_msgs = self.settings.AI_MAX_CONVERSATION_TURNS * 2
+        if len(prior_messages) >= max_msgs:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Limite de {self.settings.AI_MAX_CONVERSATION_TURNS} tours atteinte pour "
+                    "cette conversation ; ouvrez une nouvelle conversation."
+                ),
+            )
+
+        ctx_provider = (conv.planning_context or {}).get("provider")
+        effective_provider = (
+            payload.provider or str(ctx_provider or self.settings.AWA_PLANNER_PROVIDER)
+        ).strip().lower()
+        if effective_provider not in _SUPPORTED_PROVIDERS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Fournisseur LLM non supporté : '{effective_provider}'.",
+            )
+        effective_model = (
+            payload.model
+            or str((conv.planning_context or {}).get("model") or self.settings.AWA_PLANNER_MODEL)
+        ).strip()
+
+        corr_id = correlation_id_ctx.get()
+        ceo_text = payload.content.strip()
+        turn_type = classify_turn_type(
+            ceo_message=ceo_text,
+            prior_messages_count=len(prior_messages),
+            analysis_state=conv.analysis_state,
+            generate_plan_requested=payload.generate_plan,
+        )
+
+        # Build isolated history strictly from THIS conversation
+        history_msgs = [
+            GatewayMessage(
+                role="user" if m.sender_type == "ceo" else "assistant",
+                content=m.content,
+            )
+            for m in prior_messages[-12:]
+            if m.content.strip()
+        ]
+        conv_state = {
+            "analysis_state": conv.analysis_state,
+            "identified_objectives": list(conv.identified_objectives or []),
+            "identified_constraints": list(conv.identified_constraints or []),
+            "missing_information": list(conv.missing_information or []),
+            "deliverables": list((conv.planning_context or {}).get("deliverables") or []),
+        }
+
+        ceo_msg = ConversationMessage(
+            conversation_id=conv.id,
+            sender_type="ceo",
+            sender_user_id=owner.id,
+            content=ceo_text,
+            structured_payload={"turn_type": turn_type},
+            correlation_id=corr_id,
+        )
+        self.session.add(ceo_msg)
+        await self.session.flush()
+
+        approved_skills, skill_warnings = await self._load_verified_approved_skills(org_id)
+        gateway = self.llm_gateway or build_planning_gateway(
+            settings=self.settings,
+            provider_override=effective_provider,
+        )
+        llm_planner = LlmGatewayAwaPlanner(
+            gateway=gateway,
+            provider=effective_provider,
+            model=effective_model,
+            effort=self.settings.AWA_PLANNER_EFFORT,
+            timeout_seconds=self.settings.AI_PLANNER_TIMEOUT_SECONDS,
+            retry_attempts=self.settings.AI_PLANNER_RETRY_ATTEMPTS,
+            max_output_bytes=self.settings.RUNTIME_MAX_OUTPUT_BYTES,
+            conversation_history=history_msgs,
+            conversation_state=conv_state,
+            turn_type=turn_type,
+            external_conversation_id=(conv.planning_context or {}).get("external_conversation_id"),
+            tampered_skill_warnings=skill_warnings,
+        )
+
+        try:
+            analysis = await llm_planner.analyze_request(
+                ceo_message=ceo_text,
+                approved_skills=approved_skills,
+            )
+        except GatewayError as exc:
+            await self.audit.record(
+                actor_user_id=owner.id,
+                actor_type="user",
+                action="awa.llm.error",
+                target_type="conversation",
+                target_id=str(conv.id),
+                status="failure",
+                correlation_id=corr_id,
+                ip_address=ip_address,
+                details={
+                    "provider": effective_provider,
+                    "model": effective_model,
+                    "error_code": exc.error_code,
+                    "detail": redact_text(str(exc)),
+                },
+            )
+            await self.session.commit()
+            raise HTTPException(
+                status_code=exc.status_code,
+                detail=redact_text(str(exc)),
+            ) from exc
+
+        # Enforce immutable backend governance locks
+        analysis = analysis.model_copy(
+            update={
+                "tool_permission_policy": "strict",
+                "auto_execution_enabled": False,
+                "dispatched": False,
+            }
+        )
+        verified_ids = {s.skill_id for s in approved_skills}
+        valid_skill_dicts = [
+            ref.model_dump(mode="json")
+            for ref in analysis.selected_approved_skills
+            if ref.skill_id in verified_ids
+        ]
+
+        awa_msg = ConversationMessage(
+            conversation_id=conv.id,
+            sender_type="agent",
+            sender_agent_id=awa.id,
+            content=analysis.summary_reply,
+            structured_payload=analysis.model_dump(mode="json"),
+            correlation_id=corr_id,
+        )
+        self.session.add(awa_msg)
+        await self.session.flush()
+
+        draft_status = (
+            "PENDING_CEO_APPROVAL"
+            if analysis.request_assessment == "valid" and len(analysis.proposed_missions) > 0
+            else "NEEDS_CLARIFICATION"
+        )
+        new_analysis_state = (
+            "draft_generated"
+            if draft_status == "PENDING_CEO_APPROVAL"
+            else "clarifying"
+        )
+
+        draft = AwaPlanDraft(
+            organization_id=org_id,
+            conversation_id=conv.id,
+            source_message_id=awa_msg.id,
+            created_by_user_id=owner.id,
+            title=conv.title,
+            ceo_request=ceo_text,
+            conversation_context="\n".join(
+                f"{m.role}: {m.content[:200]}" for m in history_msgs[-4:]
+            ),
+            status=draft_status,
+            request_assessment=analysis.request_assessment,
+            planner_mode=analysis.planner_mode,
+            provider_name=effective_provider,
+            model_name=effective_model,
+            turn_type=turn_type,
+            usage_stats=dict(analysis.usage_stats or {}),
+            ai_gateway_connected=analysis.ai_gateway_connected,
+            runtime_used=analysis.runtime_used,
+            tool_permission_policy="strict",
+            auto_execution_enabled=False,
+            confidence_score=analysis.confidence_score,
+            overall_complexity=analysis.overall_complexity,
+            targeted_departments=list(analysis.targeted_departments),
+            objectives=list(analysis.objectives),
+            constraints=list(analysis.constraints),
+            deliverables=list(analysis.deliverables),
+            missing_information=list(analysis.missing_information),
+            clarification_questions=list(analysis.clarification_questions),
+            sensitive_actions_detected=list(analysis.sensitive_actions_detected),
+            required_competencies=list(analysis.required_competencies),
+            selected_approved_skills=valid_skill_dicts,
+            skill_gaps=list(analysis.skill_gaps),
+            analysis_payload=analysis.model_dump(mode="json"),
+            created_mission_ids=[],
+        )
+        self.session.add(draft)
+        await self.session.flush()
+
+        turn_count = int((conv.planning_context or {}).get("turn_count") or 0) + 1
+        conv.analysis_state = new_analysis_state
+        conv.identified_objectives = list(
+            analysis.objectives or conv.identified_objectives or []
+        )
+        conv.identified_constraints = list(
+            analysis.constraints or conv.identified_constraints or []
+        )
+        conv.missing_information = list(analysis.missing_information)
+        conv.planning_context = {
+            "provider": effective_provider,
+            "model": effective_model,
+            "turn_count": turn_count,
+            "last_turn_type": turn_type,
+            "deliverables": list(analysis.deliverables),
+            "required_competencies": list(analysis.required_competencies),
+            "selected_approved_skills": valid_skill_dicts,
+            "skill_gaps": list(analysis.skill_gaps),
+            "last_draft_id": str(draft.id),
+            "external_conversation_id": (
+                analysis.external_conversation_id
+                or (conv.planning_context or {}).get("external_conversation_id")
+            ),
+        }
+        conv.context_summary = (
+            f"État : {new_analysis_state} ({turn_type}) | "
+            f"Départements : {', '.join(analysis.targeted_departments) or 'en clarification'}"
+        )
+        conv.updated_at = datetime.now(UTC)
+
+        await self.audit.record(
+            actor_user_id=owner.id,
+            actor_type="user",
+            action="awa.conversation.turn",
+            target_type="conversation",
+            target_id=str(conv.id),
+            status="success",
+            correlation_id=corr_id,
+            ip_address=ip_address,
+            details={
+                "turn_type": turn_type,
+                "provider": effective_provider,
+                "model": effective_model,
+                "analysis_state": new_analysis_state,
+                "draft_id": str(draft.id),
+                "proposed_missions": len(analysis.proposed_missions),
+                "auto_execution_enabled": False,
+            },
+        )
+        ev_turn = await persist_event(
+            self.session,
+            event_type="awa.conversation_turn",
+            aggregate_type="conversation",
+            aggregate_id=str(conv.id),
+            actor_id=str(owner.id),
+            correlation_id=corr_id,
+            payload={
+                "conversation_id": str(conv.id),
+                "draft_id": str(draft.id),
+                "turn_type": turn_type,
+                "analysis_state": new_analysis_state,
+            },
+        )
+        ev_plan = await persist_event(
+            self.session,
+            event_type="awa.plan_created",
+            aggregate_type="awa_plan_draft",
+            aggregate_id=str(draft.id),
+            actor_id=str(owner.id),
+            correlation_id=corr_id,
+            payload={
+                "draft_id": str(draft.id),
+                "conversation_id": str(conv.id),
+                "status": draft.status,
+                "request_assessment": draft.request_assessment,
+                "proposed_missions": len(analysis.proposed_missions),
+            },
+        )
+        await self.session.commit()
+        await publish_event_to_redis(ev_turn, self.settings)
+        await publish_event_to_redis(ev_plan, self.settings)
+
+        return await self.get_awa_conversation_detail(conversation_id=conv.id, owner=owner)

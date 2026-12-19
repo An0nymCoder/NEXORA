@@ -23,11 +23,14 @@ class PlanDraftRepository:
         *,
         organization_id: uuid.UUID,
         status: str | None = None,
+        conversation_id: uuid.UUID | None = None,
         limit: int = 100,
     ) -> list[AwaPlanDraft]:
         stmt = select(AwaPlanDraft).where(AwaPlanDraft.organization_id == organization_id)
         if status:
             stmt = stmt.where(AwaPlanDraft.status == status.strip())
+        if conversation_id is not None:
+            stmt = stmt.where(AwaPlanDraft.conversation_id == conversation_id)
         stmt = stmt.order_by(AwaPlanDraft.created_at.desc()).limit(limit)
         return list((await self.session.execute(stmt)).scalars().all())
 

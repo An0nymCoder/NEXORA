@@ -63,6 +63,10 @@ class AwaPlanDraft(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     planner_mode: Mapped[str] = mapped_column(
         String(32), nullable=False, default="structured_planner"
     )
+    provider_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    model_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    turn_type: Mapped[str] = mapped_column(String(32), nullable=False, default="new_request")
+    usage_stats: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     ai_gateway_connected: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     runtime_used: Mapped[str | None] = mapped_column(String(120), nullable=True)
     tool_permission_policy: Mapped[str] = mapped_column(

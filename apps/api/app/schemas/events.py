@@ -34,6 +34,7 @@ NexoraEventType = Literal[
     "awa.plan_created",
     "awa.draft_approved",
     "awa.draft_rejected",
+    "awa.conversation_turn",
 ]
 
 

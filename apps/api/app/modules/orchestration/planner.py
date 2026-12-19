@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from abc import ABC, abstractmethod
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -71,12 +71,24 @@ class AwaAnalysisResult(BaseModel):
         "ai_gateway",
         "structured_planner",
         "antigravity_runtime",
+        "antigravity_llm",
     ] = "controlled_simulation"
     ai_gateway_connected: bool = False
+    provider_name: str | None = None
+    model_name: str | None = None
+    turn_type: Literal[
+        "new_request",
+        "clarification",
+        "correction",
+        "scope_change",
+        "plan_generation",
+    ] = "new_request"
     request_assessment: Literal["valid", "ambiguous", "incomplete"] = "valid"
     confidence_score: float = Field(default=1.0, ge=0.0, le=1.0)
     detected_intent: str
     summary_reply: str
+    reasoning_explanation: str = ""
+    uncertainties: list[str] = Field(default_factory=list)
     targeted_departments: list[str]
     objectives: list[str] = Field(default_factory=list)
     constraints: list[str] = Field(default_factory=list)
@@ -89,6 +101,8 @@ class AwaAnalysisResult(BaseModel):
     skill_gaps: list[str] = Field(default_factory=list)
     overall_complexity: Literal["low", "medium", "high", "critical"] = "medium"
     runtime_used: str | None = None
+    usage_stats: dict[str, Any] = Field(default_factory=dict)
+    external_conversation_id: str | None = None
     tool_permission_policy: Literal["strict"] = "strict"
     auto_execution_enabled: bool = False
     proposed_missions: list[PlannedMissionDraft]

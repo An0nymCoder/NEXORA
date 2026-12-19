@@ -58,11 +58,27 @@ class Settings(BaseSettings):
 
     ANTIGRAVITY_BINARY_PATH: str = "/usr/local/libexec/agy/agy"
     ANTIGRAVITY_RUNTIME_ENABLED: bool = False
+    ANTIGRAVITY_PLANNING_ENABLED: bool = False
     NEXORA_WORKSPACES_ROOT: str = "var/workspaces"
     RUNTIME_MAX_CONCURRENT_SESSIONS: int = Field(default=2, ge=1, le=8)
     RUNTIME_DEFAULT_TIMEOUT_SECONDS: int = Field(default=60, ge=5, le=600)
     RUNTIME_MAX_OUTPUT_BYTES: int = Field(default=524_288, ge=4096, le=10_485_760)
     RUNTIME_REQUIRED_TOOL_PERMISSION: Literal["strict"] = "strict"
+
+    AI_DEFAULT_PROVIDER: str = "antigravity"
+    AI_DEFAULT_MODEL: str = "claude-sonnet-5-5-low"
+    AWA_PLANNER_PROVIDER: str = "antigravity"
+    AWA_PLANNER_MODEL: str = "claude-sonnet-5-5-low"
+    AWA_PLANNER_EFFORT: Literal["none", "low", "medium", "high", "xhigh", "max"] = "low"
+    AI_PLANNER_TIMEOUT_SECONDS: int = Field(default=60, ge=10, le=300)
+    AI_PLANNER_RETRY_ATTEMPTS: int = Field(default=2, ge=0, le=3)
+    AI_MAX_CONVERSATION_TURNS: int = Field(default=12, ge=2, le=40)
+    AI_MONTHLY_BUDGET_USD: float = Field(default=0.0, ge=0.0)
+    OLLAMA_BASE_URL: str = "http://127.0.0.1:11434"
+    OLLAMA_DEFAULT_MODEL: str = "llama3.2"
+    ANTHROPIC_API_KEY: SecretStr | None = None
+    OPENAI_API_KEY: SecretStr | None = None
+    GEMINI_API_KEY: SecretStr | None = None
 
     EXTERNAL_SKILLS_ROOT: str = "/home/an0nymcoder/Documents/Skills"
     SKILLS_ALLOWLIST_PATH: str = "skills/registry/allowlist.json"

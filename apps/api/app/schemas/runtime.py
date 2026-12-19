@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -75,8 +76,23 @@ class RuntimeInstructionRequest(BaseModel):
     timeout_seconds: int = Field(default=60, ge=5, le=600)
     max_output_bytes: int = Field(default=524_288, ge=4096, le=10_485_760)
     json_schema: dict[str, Any] | None = None
+    model_name: str | None = None
+    effort: Literal["none", "low", "medium", "high", "xhigh", "max"] | None = None
+    external_conversation_id: str | None = None
     allowed_skill_slugs: list[str] = Field(default_factory=list)
     extra_cli_flags: list[str] = Field(default_factory=list)
+
+    @field_validator("model_name", "external_conversation_id")
+    @classmethod
+    def validate_safe_cli_token(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            return None
+        if stripped.startswith("-") or not re.fullmatch(r"[a-zA-Z0-9._:-]{1,120}", stripped):
+            raise ValueError(f"Unsafe or malformed CLI identifier '{value}'.")
+        return stripped
 
     @field_validator("prompt")
     @classmethod

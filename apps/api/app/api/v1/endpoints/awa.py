@@ -9,17 +9,109 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings, get_settings
 from app.database.models.user import User
 from app.database.session import get_db_session
+from app.modules.ai_gateway import LlmGatewayPort
 from app.modules.identity.permissions import require_permission
 from app.schemas.awa import (
     AwaAnalyzeRequest,
+    AwaConversationCreateRequest,
+    AwaConversationDetailResponse,
+    AwaConversationMessageRequest,
+    AwaConversationSummary,
     AwaDraftApproveResponse,
     AwaDraftDecisionRequest,
     AwaDraftListResponse,
+    AwaLlmStatusResponse,
     AwaPlanDraftDetail,
 )
 from app.services.awa_planning_service import AwaPlanningService
 
 router = APIRouter(prefix="/awa", tags=["awa"])
+
+
+def get_awa_llm_gateway() -> LlmGatewayPort | None:
+    """Dependency hook allowing controlled AI Gateway injection in tests."""
+    return None
+
+
+@router.get("/llm/status", response_model=AwaLlmStatusResponse)
+async def get_awa_llm_status(
+    _current_user: Annotated[User, Depends(require_permission("awa:read"))],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AwaLlmStatusResponse:
+    """Inspect configured AI Gateway provider/model and safety flags without calling LLM."""
+    service = AwaPlanningService(session=session, settings=settings)
+    return service.get_llm_status()
+
+
+@router.get("/conversations", response_model=list[AwaConversationSummary])
+async def list_awa_conversations(
+    current_user: Annotated[User, Depends(require_permission("awa:read"))],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> list[AwaConversationSummary]:
+    """List CEO conversational planning threads with Awa."""
+    service = AwaPlanningService(session=session, settings=settings)
+    return await service.list_awa_conversations(owner=current_user)
+
+
+@router.post(
+    "/conversations",
+    response_model=AwaConversationDetailResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_awa_conversation(
+    payload: AwaConversationCreateRequest,
+    request: Request,
+    current_user: Annotated[User, Depends(require_permission("awa:analyze"))],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    gateway: Annotated[LlmGatewayPort | None, Depends(get_awa_llm_gateway)],
+) -> AwaConversationDetailResponse:
+    """Create an isolated planning conversation with Awa (optional initial LLM reasoning turn)."""
+    service = AwaPlanningService(session=session, settings=settings, llm_gateway=gateway)
+    client_ip = request.client.host if request.client else None
+    return await service.create_awa_conversation(
+        payload=payload, owner=current_user, ip_address=client_ip
+    )
+
+
+@router.get("/conversations/{conversation_id}", response_model=AwaConversationDetailResponse)
+async def get_awa_conversation(
+    conversation_id: uuid.UUID,
+    current_user: Annotated[User, Depends(require_permission("awa:read"))],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AwaConversationDetailResponse:
+    """Resume an isolated Awa planning conversation with full message history and drafts."""
+    service = AwaPlanningService(session=session, settings=settings)
+    return await service.get_awa_conversation_detail(
+        conversation_id=conversation_id, owner=current_user
+    )
+
+
+@router.post(
+    "/conversations/{conversation_id}/messages",
+    response_model=AwaConversationDetailResponse,
+)
+async def send_awa_conversation_message(
+    conversation_id: uuid.UUID,
+    payload: AwaConversationMessageRequest,
+    request: Request,
+    current_user: Annotated[User, Depends(require_permission("awa:analyze"))],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    gateway: Annotated[LlmGatewayPort | None, Depends(get_awa_llm_gateway)],
+) -> AwaConversationDetailResponse:
+    """Send a CEO message to Awa in an existing conversation, preserving context & memory."""
+    service = AwaPlanningService(session=session, settings=settings, llm_gateway=gateway)
+    client_ip = request.client.host if request.client else None
+    return await service.send_awa_conversation_message(
+        conversation_id=conversation_id,
+        payload=payload,
+        owner=current_user,
+        ip_address=client_ip,
+    )
 
 
 @router.post(

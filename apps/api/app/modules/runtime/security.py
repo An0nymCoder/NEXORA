@@ -107,6 +107,15 @@ def build_antigravity_cli_args(
     if request.json_schema is not None:
         argv.extend(["--json-schema", json.dumps(request.json_schema, separators=(",", ":"))])
 
+    if request.model_name:
+        argv.extend(["--model", request.model_name])
+
+    if request.effort:
+        argv.extend(["--effort", request.effort])
+
+    if request.external_conversation_id:
+        argv.extend(["--conversation", request.external_conversation_id])
+
     # Defensive verification that no forbidden flag leaked into argv flags.
     flag_tokens = {token for i, token in enumerate(argv) if i != 2 and token.startswith("--")}
     violating = flag_tokens.intersection(_FORBIDDEN_FLAGS)
