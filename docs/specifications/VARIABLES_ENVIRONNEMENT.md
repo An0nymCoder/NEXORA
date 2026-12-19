@@ -26,7 +26,17 @@ Toutes les variables sont regroupées dans `.env.example` avec des valeurs local
 | `REDIS_URL` | Oui | `redis://127.0.0.1:6380/0` | Connexion Redis (santé + révocation JWT) |
 | `AGENTS_ROSTER_PATH` | Oui | `agents/roster.json` | Chemin vers le référentiel des agents Phase 1/2 |
 | `STORAGE_BACKEND` | Phase 3+ | `minio` | Adaptateur stockage (`minio`, `s3`, `local_dev`) |
-| `AI_DEFAULT_PROVIDER` | Phase 3+ | `ollama` | Fournisseur IA actif par défaut |
+| `AI_DEFAULT_PROVIDER` | Phase 3+ | `antigravity` | Fournisseur AI Gateway par défaut (`antigravity`, `ollama`) |
+| `AI_DEFAULT_MODEL` | Phase 4.4 | `claude-sonnet-5-5-low` | Modèle IA par défaut côté AI Gateway |
+| `AWA_PLANNER_PROVIDER` | Phase 4.4 | `antigravity` | Fournisseur dédié à l'intelligence conversationnelle d'Awa |
+| `AWA_PLANNER_MODEL` | Phase 4.4 | `claude-sonnet-5-5-low` | Modèle configurable utilisé par Awa (`--model`) |
+| `AWA_PLANNER_EFFORT` | Phase 4.4 | `low` | Niveau d'effort de raisonnement (`none` à `max`) |
+| `AI_PLANNER_TIMEOUT_SECONDS` | Phase 4.4 | `60` | Délai maximal d'attente par appel LLM d'Awa |
+| `AI_PLANNER_RETRY_ATTEMPTS` | Phase 4.4 | `2` | Nombre maximal de tentatives de récupération JSON/réseau |
+| `AI_MAX_CONVERSATION_TURNS` | Phase 4.4 | `12` | Plafond de tours par conversation Awa |
+| `ANTIGRAVITY_PLANNING_ENABLED` | Phase 4.4 | `false` | Autorise uniquement les appels LLM pour la planification conversationnelle |
+| `OLLAMA_BASE_URL` | Optionnel | `http://127.0.0.1:11434` | URL de l'adaptateur local Ollama |
+| `OLLAMA_DEFAULT_MODEL` | Optionnel | `llama3.2` | Modèle par défaut pour l'adaptateur Ollama |
 | `EXTERNAL_SKILLS_ROOT` | Phase 4 | `/home/an0nymcoder/Documents/Skills` | Emplacement externe du catalogue de skills Antigravity |
 | `SKILLS_ALLOWLIST_PATH` | Phase 4.2 | `skills/registry/allowlist.json` | Chemin vers la liste blanche des 77 skills autorisés |
 | `SKILLS_QUARANTINE_ROOT` | Phase 4.2 | `var/skills_quarantine` | Répertoire confiné de quarantaine des skills importés |
