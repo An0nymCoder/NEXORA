@@ -17,6 +17,18 @@ const TRACKED_EVENTS: NexoraEventType[] = [
   "mission.status_changed",
   "mission.delegated",
   "mission.report_generated",
+  "runtime.session_started",
+  "runtime.progress",
+  "runtime.tool_requested",
+  "runtime.permission_required",
+  "runtime.error",
+  "runtime.session_completed",
+  "runtime.session_interrupted",
+  "skill.discovered",
+  "skill.imported",
+  "skill.analyzed",
+  "skill.status_changed",
+  "skill.distributed",
 ];
 
 const MAX_RECONNECT_ATTEMPTS = 5;

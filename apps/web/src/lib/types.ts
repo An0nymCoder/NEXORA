@@ -125,7 +125,19 @@ export type NexoraEventType =
   | "mission.updated"
   | "mission.status_changed"
   | "mission.delegated"
-  | "mission.report_generated";
+  | "mission.report_generated"
+  | "runtime.session_started"
+  | "runtime.progress"
+  | "runtime.tool_requested"
+  | "runtime.permission_required"
+  | "runtime.error"
+  | "runtime.session_completed"
+  | "runtime.session_interrupted"
+  | "skill.discovered"
+  | "skill.imported"
+  | "skill.analyzed"
+  | "skill.status_changed"
+  | "skill.distributed";
 
 export interface EventEnvelope {
   id: string;
@@ -299,4 +311,132 @@ export interface ConversationReportResponse {
     execution_error: string | null;
   }>;
   factual_summary: string;
+}
+
+export type SkillStatus =
+  | "DISCOVERED"
+  | "QUARANTINED"
+  | "PENDING_REVIEW"
+  | "APPROVED"
+  | "REJECTED"
+  | "DISABLED";
+
+export type SkillRiskLevel = "low" | "medium" | "high" | "critical";
+
+export interface SkillDiscoveredItem {
+  slug: string;
+  name: string;
+  description: string;
+  domain: string;
+  category: string;
+  source_group: string;
+  source_relative_path: string;
+  canonical_source_path: string;
+  sha256_digest: string;
+  has_scripts: boolean;
+  script_files: string[];
+  already_imported: boolean;
+  current_status: SkillStatus | null;
+  source_modified_detected: boolean;
+}
+
+export interface SkillDiscoveryResponse {
+  external_root: string;
+  allowlist_count: number;
+  discovered_count: number;
+  excluded_patterns: string[];
+  items: SkillDiscoveredItem[];
+}
+
+export interface SkillImportLogItem {
+  id: string;
+  skill_id: string | null;
+  skill_slug: string;
+  action: string;
+  status_after: string | null;
+  sha256_digest: string | null;
+  source_path: string;
+  actor_user_id: string | null;
+  details: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface SkillImportResponse {
+  imported_count: number;
+  updated_count: number;
+  rejected_count: number;
+  logs: SkillImportLogItem[];
+}
+
+export interface SkillReviewHistoryItem {
+  id: string;
+  skill_id: string;
+  from_status: string;
+  to_status: string;
+  actor_user_id: string | null;
+  reason: string;
+  sha256_at_review: string | null;
+  risk_level_at_review: string;
+  created_at: string;
+}
+
+export interface SkillSummary {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  domain: string;
+  category: string;
+  tags: string[];
+  source_group: string;
+  source_relative_path: string;
+  status: SkillStatus;
+  risk_level: SkillRiskLevel;
+  sha256_digest: string;
+  source_modified_detected: boolean;
+  has_scripts: boolean;
+  script_files: string[];
+  unknown_metadata_fields: string[];
+  score_total: number;
+  score_breakdown: Record<string, unknown>;
+  compatible_departments: string[];
+  review_reason: string;
+  reviewed_at: string | null;
+  imported_at: string | null;
+  last_analyzed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SkillListResponse {
+  items: SkillSummary[];
+  total: number;
+  counts_by_status: Record<string, number>;
+  counts_by_risk: Record<string, number>;
+}
+
+export interface SkillDetailResponse {
+  skill: SkillSummary;
+  declared_metadata: Record<string, unknown>;
+  file_inventory: Array<Record<string, unknown>>;
+  static_analysis: Record<string, unknown>;
+  instructions_excerpt: string;
+  review_history: SkillReviewHistoryItem[];
+  import_logs: SkillImportLogItem[];
+}
+
+export interface MissionSkillSelectionItem {
+  id: string;
+  mission_id: string;
+  skill_id: string;
+  skill_slug: string;
+  skill_name: string;
+  skill_status: string;
+  risk_level: string;
+  sha256_verified: string;
+  workspace_projection_path: string;
+  selection_rationale: string;
+  score_snapshot: number;
+  is_active: boolean;
+  created_at: string;
 }

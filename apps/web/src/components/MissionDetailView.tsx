@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, CheckCircle2, GitBranch, History, Send, ShieldAlert } from "lucide-react";
+import { ArrowLeft, CheckCircle2, GitBranch, History, Send, ShieldAlert, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
@@ -9,7 +9,14 @@ import { AppShell } from "@/components/AppShell";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useNexoraEvents } from "@/hooks/useNexoraEvents";
 import { ApiError, apiRequest } from "@/lib/api-client";
-import type { EventEnvelope, MissionDetailResponse, MissionStatus } from "@/lib/types";
+import type {
+  EventEnvelope,
+  MissionDetailResponse,
+  MissionSkillSelectionItem,
+  MissionStatus,
+  SkillListResponse,
+  SkillSummary,
+} from "@/lib/types";
 
 interface MissionDetailViewProps {
   missionId: string;
@@ -41,6 +48,9 @@ export function MissionDetailView({ missionId, userEmail }: MissionDetailViewPro
   const [logType, setLogType] = useState<"progress" | "comment" | "report" | "error">("progress");
   const [delLabel, setDelLabel] = useState("");
   const [delLoc, setDelLoc] = useState("");
+  const [missionSkills, setMissionSkills] = useState<MissionSkillSelectionItem[]>([]);
+  const [approvedCatalog, setApprovedCatalog] = useState<SkillSummary[]>([]);
+  const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
 
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -54,6 +64,15 @@ export function MissionDetailView({ missionId, userEmail }: MissionDetailViewPro
     try {
       const res = await apiRequest<MissionDetailResponse>(`/api/missions/${missionId}`);
       setDetail(res);
+      const [projSkills, skillsCat] = await Promise.all([
+        apiRequest<MissionSkillSelectionItem[]>(`/api/skills/missions/${missionId}`).catch(
+          () => [],
+        ),
+        apiRequest<SkillListResponse>("/api/skills?status=APPROVED").catch(() => null),
+      ]);
+      setMissionSkills(projSkills);
+      setApprovedCatalog(skillsCat?.items ?? []);
+      setSelectedSkillIds(projSkills.filter((s) => s.is_active).map((s) => s.skill_id));
       const options = NEXT_STATUS_OPTIONS[res.mission.status] ?? [];
       if (options.length > 0) {
         setTargetStatus(options[0]);
@@ -155,6 +174,32 @@ export function MissionDetailView({ missionId, userEmail }: MissionDetailViewPro
 
   const m = detail?.mission;
   const availableTransitions = m ? (NEXT_STATUS_OPTIONS[m.status] ?? []) : [];
+
+  async function handleProjectSkills() {
+    if (selectedSkillIds.length === 0) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const updated = await apiRequest<MissionSkillSelectionItem[]>(
+        `/api/skills/missions/${missionId}`,
+        {
+          method: "POST",
+          body: {
+            skill_ids: selectedSkillIds,
+            rationale: "Projection gouvernée depuis la fiche mission.",
+          },
+        },
+      );
+      setMissionSkills(updated);
+      setNotice(`${updated.length} skill(s) approuvé(s) projeté(s) dans le workspace isolé.`);
+      await loadDetail();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Projection des skills refusée.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <AppShell userEmail={userEmail} sseStatus={sseStatus} onReconnectSse={reconnect}>
@@ -391,6 +436,73 @@ export function MissionDetailView({ missionId, userEmail }: MissionDetailViewPro
                     </ul>
                   )}
                 </div>
+              </section>
+
+              <section className="nexora-panel rounded-2xl p-5 space-y-3">
+                <h2 className="flex items-center gap-2 font-mono text-xs uppercase tracking-wider text-nexora-muted">
+                  <ShieldCheck className="h-4 w-4 text-nexora-emerald" />
+                  Skills approuvés projetés ({missionSkills.filter((s) => s.is_active).length})
+                </h2>
+                {missionSkills.length === 0 ? (
+                  <p className="text-xs text-nexora-muted">
+                    Aucun skill projeté dans ce workspace de mission.
+                  </p>
+                ) : (
+                  <ul className="space-y-1.5 text-xs">
+                    {missionSkills.map((ms) => (
+                      <li
+                        key={ms.id}
+                        className="rounded-xl border border-nexora-border/70 bg-nexora-bg/60 px-3 py-2"
+                      >
+                        <div className="flex items-center justify-between font-mono text-[11px]">
+                          <span className="text-white">{ms.skill_slug}</span>
+                          <span className={ms.is_active ? "text-nexora-emerald" : "text-nexora-pink"}>
+                            {ms.skill_status}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 truncate font-mono text-[10px] text-nexora-muted">
+                          SHA-256 vérifié : {ms.sha256_verified.slice(0, 16)}…
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {approvedCatalog.length > 0 ? (
+                  <div className="space-y-2 border-t border-nexora-border pt-2">
+                    <p className="font-mono text-[10px] uppercase text-nexora-muted">
+                      Projeter des skills APPROVED :
+                    </p>
+                    <div className="max-h-32 space-y-1 overflow-y-auto text-xs">
+                      {approvedCatalog.map((sk) => {
+                        const checked = selectedSkillIds.includes(sk.id);
+                        return (
+                          <label key={sk.id} className="flex items-center gap-2 text-nexora-text">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                setSelectedSkillIds((prev) =>
+                                  e.target.checked
+                                    ? [...prev, sk.id]
+                                    : prev.filter((id) => id !== sk.id),
+                                );
+                              }}
+                            />
+                            <span className="font-mono text-[11px]">{sk.slug}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy || selectedSkillIds.length === 0}
+                      onClick={() => void handleProjectSkills()}
+                      className="rounded-xl border border-nexora-emerald/50 bg-nexora-emerald/15 px-3 py-1.5 font-mono text-xs text-nexora-emerald disabled:opacity-50"
+                    >
+                      Projeter dans workspace
+                    </button>
+                  </div>
+                ) : null}
               </section>
 
               <section className="nexora-panel rounded-2xl p-5 space-y-3">
