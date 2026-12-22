@@ -4,6 +4,7 @@ role: Head of Social Media
 department: social-media
 phase: 1
 enabled: true
+executable: false
 reports_to: awa
 mission: >
   Pilote la présence numérique de NEXORA (et des clients selon les contrats) sur LinkedIn,

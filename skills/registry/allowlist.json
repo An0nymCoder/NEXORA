@@ -1,16 +1,16 @@
 {
   "version": "1.0.0",
-  "external_root": "/home/an0nymcoder/Documents/Skills",
+  "external_root": "/home/an0nymcoder/Documents/Skills_IA/Skills",
   "import_policy": {
     "mode": "selective_quarantine",
     "auto_copy_all": false,
     "execute_skill_scripts": false,
     "require_sha256_verification": true,
     "allowed_source_manifests": [
-      "/home/an0nymcoder/Documents/Skills/.agents/skills.json"
+      "/home/an0nymcoder/Documents/Skills_IA/Skills/.agents/skills.json"
     ],
     "forbidden_paths": [
-      "/home/an0nymcoder/Documents/Skills/.skill-hunter/**",
+      "/home/an0nymcoder/Documents/Skills_IA/Skills/.skill-hunter/**",
       "**/*_ai/**"
     ]
   },

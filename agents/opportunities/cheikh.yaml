@@ -4,6 +4,7 @@ role: Head of Business Development
 department: opportunities
 phase: 1
 enabled: true
+executable: false
 reports_to: awa
 mission: >
   Identifie et qualifie les opportunités commerciales, partenariats, appels d'offres,

@@ -4,6 +4,7 @@ role: Head of Audiovisual Production
 department: audiovisual
 phase: 1
 enabled: true
+executable: false
 reports_to: awa
 mission: >
   Supervise la production audiovisuelle de NEXORA et des clients (vidéos YouTube longues,

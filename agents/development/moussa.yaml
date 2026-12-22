@@ -4,6 +4,7 @@ role: CTO · Development Lead
 department: development
 phase: 1
 enabled: true
+executable: false
 reports_to: awa
 mission: >
   Supervise le département Development (applications web, mobiles, plateformes SaaS, API

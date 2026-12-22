@@ -4,6 +4,7 @@ role: Secrétaire Générale · Chief of Staff IA
 department: management
 phase: 1
 enabled: true
+executable: false
 reports_to: ceo
 coordinates:
   - moussa
