@@ -598,6 +598,14 @@ export interface RuntimeStatusResponse {
   max_concurrent_sessions: number;
   default_timeout_seconds: number;
   workspaces_root: string;
+  sandbox_mode?: "docker" | "host";
+  docker_image?: string;
+  sandbox_network_mode?: "none";
+  docker_available?: boolean;
+  sandbox_image_present?: boolean;
+  seccomp_profile_present?: boolean;
+  cgroup_v2_available?: boolean;
+  lot_1_agents?: string[];
 }
 
 export interface AwaConversationSummary {
@@ -1220,10 +1228,44 @@ export interface MissionDeliverable {
   resource_uri: string | null;
   payload_json: Record<string, unknown>;
   sha256_digest: string | null;
-  validation_status: "pending" | "validated" | "rejected" | string;
+  validation_status: "pending" | "pending_validation" | "validated" | "rejected" | string;
   validated_by_user_id: string | null;
   validated_at: string | null;
   created_at: string;
+}
+
+export interface DeliverableStorageMeta {
+  backend: "local_rclone" | string;
+  relative_path: string;
+  metadata_relative_path?: string;
+  rclone_remote_path?: string | null;
+  size_bytes?: number;
+  content_type?: string;
+  sync_status: "synced" | "local_only" | "sync_failed" | "disabled" | string;
+  sync_error?: string | null;
+  synced_at?: string | null;
+}
+
+export interface DriveStorageStatusResponse {
+  backend: "disabled" | "local_rclone";
+  local_root: string;
+  local_root_exists: boolean;
+  local_root_writable: boolean;
+  rclone_available: boolean;
+  rclone_sync_enabled: boolean;
+  rclone_remote_name: string;
+  rclone_remote: string;
+  max_file_bytes: number;
+  api_upload_max_bytes: number;
+  sync_mode: string;
+}
+
+export interface DeliverableSyncResponse {
+  deliverable_id: string;
+  sync_status: string;
+  sync_error?: string | null;
+  synced_at?: string | null;
+  rclone_remote_path?: string | null;
 }
 
 export interface ExecutionPrepareResponse {

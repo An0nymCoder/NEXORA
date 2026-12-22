@@ -210,6 +210,30 @@ const server = http.createServer(async (req, res) => {
       max_concurrent_sessions: 2,
       default_timeout_seconds: 60,
       workspaces_root: "/tmp/nexora_ws",
+      sandbox_mode: "docker",
+      docker_image: "nexora-runtime-sandbox:local",
+      sandbox_network_mode: "none",
+      docker_available: true,
+      sandbox_image_present: true,
+      seccomp_profile_present: true,
+      cgroup_v2_available: true,
+      lot_1_agents: ["awa", "moussa", "software-analyst", "software-developer", "qa-engineer"],
+    });
+  }
+
+  if (path === "/api/v1/execution/storage/status") {
+    return json(res, 200, {
+      backend: "local_rclone",
+      local_root: "/home/an0nymcoder/Documents/NexoraDoc",
+      local_root_exists: true,
+      local_root_writable: true,
+      rclone_available: true,
+      rclone_sync_enabled: true,
+      rclone_remote_name: "gdrive",
+      rclone_remote: "gdrive:Documents/NexoraDoc",
+      max_file_bytes: 26214400,
+      api_upload_max_bytes: 1048576,
+      sync_mode: "copyto_non_destructive",
     });
   }
 

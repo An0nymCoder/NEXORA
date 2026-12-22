@@ -4,6 +4,8 @@ import {
   AlertCircle,
   CheckCircle2,
   ClipboardCheck,
+  CloudUpload,
+  HardDrive,
   Lock,
   PackageCheck,
   Play,
@@ -11,18 +13,22 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldAlert,
+  ShieldCheck,
   TerminalSquare,
   Unlock,
   XCircle,
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
 
 import { AppShell } from "@/components/AppShell";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useNexoraEvents } from "@/hooks/useNexoraEvents";
 import { ApiError, apiRequest } from "@/lib/api-client";
 import type {
+  DeliverableStorageMeta,
+  DeliverableSyncResponse,
+  DriveStorageStatusResponse,
   ExecutionPrepareResponse,
   ExecutionRecoveryResponse,
   MissionApprovalBindingResponse,
@@ -67,12 +73,65 @@ const SESSION_STATUS_LABELS: Record<string, { label: string; className: string }
 
 const DELIVERABLE_STATUS_LABELS: Record<string, { label: string; className: string }> = {
   pending: { label: "À valider", className: "border-nexora-amber/50 bg-nexora-amber/10 text-nexora-amber" },
+  pending_validation: {
+    label: "À valider",
+    className: "border-nexora-amber/50 bg-nexora-amber/10 text-nexora-amber",
+  },
   validated: {
     label: "Validé",
     className: "border-nexora-emerald/50 bg-nexora-emerald/10 text-nexora-emerald",
   },
   rejected: { label: "Rejeté", className: "border-nexora-pink/50 bg-nexora-pink/10 text-nexora-pink" },
 };
+
+const STORAGE_SYNC_LABELS: Record<string, { label: string; className: string }> = {
+  synced: {
+    label: "Synchronisé Drive",
+    className: "border-nexora-emerald/50 bg-nexora-emerald/10 text-nexora-emerald",
+  },
+  local_only: {
+    label: "Local uniquement",
+    className: "border-nexora-cyan/50 bg-nexora-cyan/10 text-nexora-cyan",
+  },
+  sync_failed: {
+    label: "Échec sync Drive",
+    className: "border-nexora-pink/50 bg-nexora-pink/10 text-nexora-pink",
+  },
+  disabled: {
+    label: "Sync désactivée",
+    className: "border-nexora-border text-nexora-muted",
+  },
+};
+
+function readStorageMeta(payload: Record<string, unknown>): DeliverableStorageMeta | null {
+  const raw = payload.storage;
+  if (!raw || typeof raw !== "object") return null;
+  const candidate = raw as Record<string, unknown>;
+  if (typeof candidate.relative_path !== "string" || typeof candidate.sync_status !== "string") {
+    return null;
+  }
+  return candidate as unknown as DeliverableStorageMeta;
+}
+
+function formatBytes(bytes: number | undefined): string {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes)) return "—";
+  if (bytes < 1024) return `${bytes} o`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} Ko`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} Mo`;
+}
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      const commaIdx = result.indexOf(",");
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error("Impossible de lire le fichier sélectionné."));
+    reader.readAsDataURL(file);
+  });
+}
 
 function formatDate(value: string | null | undefined): string {
   if (!value) return "—";
@@ -93,6 +152,7 @@ function readTokenTotal(usageStats: Record<string, unknown>): number {
 
 export function ExecutionConsoleView({ userEmail }: ExecutionConsoleViewProps) {
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatusResponse | null>(null);
+  const [storageStatus, setStorageStatus] = useState<DriveStorageStatusResponse | null>(null);
   const [sessions, setSessions] = useState<RuntimeSessionSummary[]>([]);
   const [missions, setMissions] = useState<MissionSummary[]>([]);
   const [outboxMetrics, setOutboxMetrics] = useState<OutboxMetrics | null>(null);
@@ -104,10 +164,15 @@ export function ExecutionConsoleView({ userEmail }: ExecutionConsoleViewProps) {
   const [deliverables, setDeliverables] = useState<MissionDeliverable[]>([]);
   const [loadingDeliverables, setLoadingDeliverables] = useState(false);
 
+  const [deliverableMode, setDeliverableMode] = useState<"ref" | "drive">("drive");
   const [newTitle, setNewTitle] = useState("");
   const [newType, setNewType] = useState("report");
   const [newSummary, setNewSummary] = useState("");
   const [newUri, setNewUri] = useState("");
+  const [uploadFilename, setUploadFilename] = useState("livrable.md");
+  const [uploadText, setUploadText] = useState("");
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [syncNow, setSyncNow] = useState(true);
   const [creatingDeliverable, setCreatingDeliverable] = useState(false);
 
   const [loading, setLoading] = useState(true);
@@ -119,9 +184,10 @@ export function ExecutionConsoleView({ userEmail }: ExecutionConsoleViewProps) {
 
   const loadAll = useCallback(async () => {
     setErrorMsg(null);
-    const [statusRes, sessionsRes, missionsRes, metricsRes, pendingRes, failedRes] =
+    const [statusRes, storageRes, sessionsRes, missionsRes, metricsRes, pendingRes, failedRes] =
       await Promise.allSettled([
         apiRequest<RuntimeStatusResponse>("/api/runtime/status"),
+        apiRequest<DriveStorageStatusResponse>("/api/execution/storage/status"),
         apiRequest<RuntimeSessionSummary[]>("/api/runtime/sessions?limit=50"),
         apiRequest<MissionListResponse>("/api/missions"),
         apiRequest<OutboxMetrics>("/api/events/outbox/metrics"),
@@ -132,6 +198,9 @@ export function ExecutionConsoleView({ userEmail }: ExecutionConsoleViewProps) {
     const errors: string[] = [];
     if (statusRes.status === "fulfilled") setRuntimeStatus(statusRes.value);
     else errors.push(statusRes.reason instanceof Error ? statusRes.reason.message : "Statut indisponible");
+
+    if (storageRes.status === "fulfilled") setStorageStatus(storageRes.value);
+    else setStorageStatus(null);
 
     if (sessionsRes.status === "fulfilled") setSessions(sessionsRes.value);
     else errors.push(sessionsRes.reason instanceof Error ? sessionsRes.reason.message : "Sessions indisponibles");
@@ -305,6 +374,100 @@ export function ExecutionConsoleView({ userEmail }: ExecutionConsoleViewProps) {
     );
   }
 
+  async function handleSyncDeliverableDrive(id: string) {
+    await runMissionAction(
+      `sync:${id}`,
+      async () => {
+        const res = await apiRequest<DeliverableSyncResponse>(
+          `/api/execution/deliverables/${encodeURIComponent(id)}/sync-drive`,
+          { method: "POST" },
+        );
+        if (res.sync_status === "synced") {
+          return "Livrable copié vers Google Drive (NexoraDoc) via rclone copyto.";
+        }
+        throw new ApiError(
+          res.sync_error || "Synchronisation Drive échouée (fichier conservé en local).",
+          502,
+        );
+      },
+      true,
+    );
+  }
+
+  function handleFileSelected(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0] ?? null;
+    setUploadFile(file);
+    if (file) {
+      setUploadFilename(file.name);
+      if (!newTitle.trim()) {
+        setNewTitle(file.name.replace(/\.[^/.]+$/, "").slice(0, 120));
+      }
+    }
+  }
+
+  async function handleStoreDeliverableDrive(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedMissionId || newTitle.trim().length < 2) {
+      setErrorMsg("Sélectionnez une mission et renseignez un titre d'au moins 2 caractères.");
+      return;
+    }
+    const maxBytes = storageStatus?.api_upload_max_bytes ?? 1_048_576;
+    if (uploadFile && uploadFile.size > maxBytes) {
+      setErrorMsg(`Fichier trop volumineux (${formatBytes(uploadFile.size)} > ${formatBytes(maxBytes)}).`);
+      return;
+    }
+    if (!uploadFile && !uploadText.trim()) {
+      setErrorMsg("Sélectionnez un fichier ou saisissez du contenu texte à déposer.");
+      return;
+    }
+    setCreatingDeliverable(true);
+    setErrorMsg(null);
+    setFeedbackMsg(null);
+    try {
+      const body: Record<string, unknown> = {
+        deliverable_type: newType,
+        title: newTitle.trim(),
+        filename: (uploadFile?.name || uploadFilename).trim() || "livrable.md",
+        content_summary: newSummary.trim(),
+        sync_now: syncNow,
+      };
+      if (uploadFile) {
+        body.content_base64 = await fileToBase64(uploadFile);
+        if (uploadFile.type) {
+          body.content_type = uploadFile.type;
+        }
+      } else {
+        body.content_text = uploadText;
+        body.content_type = "text/markdown";
+      }
+
+      const saved = await apiRequest<MissionDeliverable>(
+        `/api/execution/missions/${encodeURIComponent(selectedMissionId)}/deliverables/store`,
+        { method: "POST", body },
+      );
+      const storage = readStorageMeta(saved.payload_json);
+      setNewTitle("");
+      setNewSummary("");
+      setUploadText("");
+      setUploadFile(null);
+      setUploadFilename("livrable.md");
+      if (storage?.sync_status === "synced") {
+        setFeedbackMsg("Livrable enregistré dans NexoraDoc et copié sur Google Drive.");
+      } else if (storage?.sync_status === "sync_failed") {
+        setFeedbackMsg("Livrable enregistré en local (échec de copie Drive : reprise possible).");
+      } else {
+        setFeedbackMsg("Livrable enregistré localement dans NexoraDoc.");
+      }
+      await loadDeliverables(selectedMissionId);
+    } catch (error) {
+      setErrorMsg(
+        error instanceof ApiError ? error.message : "Impossible de déposer le livrable.",
+      );
+    } finally {
+      setCreatingDeliverable(false);
+    }
+  }
+
   async function handleCreateDeliverable(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selectedMissionId || newTitle.trim().length < 2) {
@@ -414,42 +577,144 @@ export function ExecutionConsoleView({ userEmail }: ExecutionConsoleViewProps) {
           </div>
 
           {runtimeStatus ? (
-            <div className="mt-4 grid gap-3 border-t border-nexora-border/70 pt-4 text-xs sm:grid-cols-2 lg:grid-cols-4">
-              <div className="rounded-xl border border-nexora-border/70 bg-nexora-bg/60 p-3">
-                <p className="font-mono text-[10px] uppercase tracking-wider text-nexora-muted">
-                  Moteur d&apos;exécution
-                </p>
-                <p className="mt-1 font-mono text-white">
-                  {runtimeStatus.binary_present ? "Binaire détecté" : "Binaire absent"}
-                </p>
+            <div className="mt-4 space-y-3 border-t border-nexora-border/70 pt-4 text-xs">
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-xl border border-nexora-border/70 bg-nexora-bg/60 p-3">
+                  <p className="font-mono text-[10px] uppercase tracking-wider text-nexora-muted">
+                    Moteur d&apos;exécution
+                  </p>
+                  <p className="mt-1 font-mono text-white">
+                    {runtimeStatus.binary_present ? "Binaire détecté" : "Binaire absent"}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-nexora-border/70 bg-nexora-bg/60 p-3">
+                  <p className="font-mono text-[10px] uppercase tracking-wider text-nexora-muted">
+                    Politique d&apos;outils
+                  </p>
+                  <p className="mt-1 font-mono text-nexora-cyan">
+                    {runtimeStatus.required_tool_permission}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-nexora-border/70 bg-nexora-bg/60 p-3">
+                  <p className="font-mono text-[10px] uppercase tracking-wider text-nexora-muted">
+                    Concurrence max.
+                  </p>
+                  <p className="mt-1 font-mono text-white">
+                    {runtimeStatus.max_concurrent_sessions} session(s)
+                  </p>
+                </div>
+                <div className="rounded-xl border border-nexora-border/70 bg-nexora-bg/60 p-3">
+                  <p className="font-mono text-[10px] uppercase tracking-wider text-nexora-muted">
+                    Délai maximal
+                  </p>
+                  <p className="mt-1 font-mono text-white">
+                    {runtimeStatus.default_timeout_seconds} s
+                  </p>
+                </div>
               </div>
-              <div className="rounded-xl border border-nexora-border/70 bg-nexora-bg/60 p-3">
-                <p className="font-mono text-[10px] uppercase tracking-wider text-nexora-muted">
-                  Politique d&apos;outils
-                </p>
-                <p className="mt-1 font-mono text-nexora-cyan">
-                  {runtimeStatus.required_tool_permission}
-                </p>
-              </div>
-              <div className="rounded-xl border border-nexora-border/70 bg-nexora-bg/60 p-3">
-                <p className="font-mono text-[10px] uppercase tracking-wider text-nexora-muted">
-                  Concurrence max.
-                </p>
-                <p className="mt-1 font-mono text-white">
-                  {runtimeStatus.max_concurrent_sessions} session(s)
-                </p>
-              </div>
-              <div className="rounded-xl border border-nexora-border/70 bg-nexora-bg/60 p-3">
-                <p className="font-mono text-[10px] uppercase tracking-wider text-nexora-muted">
-                  Délai maximal
-                </p>
-                <p className="mt-1 font-mono text-white">
-                  {runtimeStatus.default_timeout_seconds} s
-                </p>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-nexora-border/70 bg-nexora-bg/40 px-3.5 py-2.5">
+                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                  <ShieldCheck className="h-3.5 w-3.5 text-nexora-emerald" />
+                  <span className="text-white">
+                    Sandbox : {runtimeStatus.sandbox_mode ?? "docker"} (réseau :{" "}
+                    {runtimeStatus.sandbox_network_mode ?? "none"})
+                  </span>
+                  <span
+                    className={`rounded-full border px-2 py-0.5 text-[10px] ${
+                      runtimeStatus.sandbox_image_present
+                        ? "border-nexora-emerald/50 bg-nexora-emerald/10 text-nexora-emerald"
+                        : "border-nexora-border text-nexora-muted"
+                    }`}
+                  >
+                    Image {runtimeStatus.sandbox_image_present ? "prête" : "absente"}
+                  </span>
+                  <span
+                    className={`rounded-full border px-2 py-0.5 text-[10px] ${
+                      runtimeStatus.seccomp_profile_present
+                        ? "border-nexora-emerald/50 bg-nexora-emerald/10 text-nexora-emerald"
+                        : "border-nexora-border text-nexora-muted"
+                    }`}
+                  >
+                    Seccomp {runtimeStatus.seccomp_profile_present ? "actif" : "absent"}
+                  </span>
+                  <span
+                    className={`rounded-full border px-2 py-0.5 text-[10px] ${
+                      runtimeStatus.cgroup_v2_available
+                        ? "border-nexora-cyan/50 bg-nexora-cyan/10 text-nexora-cyan"
+                        : "border-nexora-border text-nexora-muted"
+                    }`}
+                  >
+                    cgroups v2 {runtimeStatus.cgroup_v2_available ? "OK" : "indispo"}
+                  </span>
+                </div>
+                {runtimeStatus.lot_1_agents && runtimeStatus.lot_1_agents.length > 0 ? (
+                  <p className="font-mono text-[10px] text-nexora-muted">
+                    Lot 1 prêt (verrouillé) : {runtimeStatus.lot_1_agents.join(" → ")}
+                  </p>
+                ) : null}
               </div>
             </div>
           ) : null}
         </section>
+
+        {/* NexoraDoc local + rclone status */}
+        {storageStatus ? (
+          <section className="nexora-panel rounded-2xl p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <HardDrive className="h-4 w-4 text-nexora-cyan" />
+                <div>
+                  <h2 className="text-sm font-semibold text-white">
+                    Stockage des livrables — NexoraDoc (Local + rclone)
+                  </h2>
+                  <p className="font-mono text-[11px] text-nexora-muted">
+                    {storageStatus.rclone_remote || "Remote non configuré"} · mode :{" "}
+                    {storageStatus.sync_mode} · max API :{" "}
+                    {formatBytes(storageStatus.api_upload_max_bytes)}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[10px]">
+                <span
+                  className={`rounded-full border px-2.5 py-0.5 ${
+                    storageStatus.backend === "local_rclone"
+                      ? "border-nexora-emerald/50 bg-nexora-emerald/10 text-nexora-emerald"
+                      : "border-nexora-border text-nexora-muted"
+                  }`}
+                >
+                  {storageStatus.backend === "local_rclone" ? "Actif" : "Désactivé"}
+                </span>
+                <span
+                  className={`rounded-full border px-2.5 py-0.5 ${
+                    storageStatus.local_root_exists && storageStatus.local_root_writable
+                      ? "border-nexora-emerald/50 bg-nexora-emerald/10 text-nexora-emerald"
+                      : "border-nexora-amber/50 bg-nexora-amber/10 text-nexora-amber"
+                  }`}
+                >
+                  Dossier local{" "}
+                  {storageStatus.local_root_exists && storageStatus.local_root_writable
+                    ? "accessible"
+                    : "non prêt"}
+                </span>
+                <span
+                  className={`rounded-full border px-2.5 py-0.5 ${
+                    storageStatus.rclone_available && storageStatus.rclone_sync_enabled
+                      ? "border-nexora-cyan/50 bg-nexora-cyan/10 text-nexora-cyan"
+                      : "border-nexora-border text-nexora-muted"
+                  }`}
+                >
+                  rclone{" "}
+                  {storageStatus.rclone_available
+                    ? storageStatus.rclone_sync_enabled
+                      ? `prêt (${storageStatus.rclone_remote_name || "remote"})`
+                      : "sync coupée"
+                    : "absent"}
+                </span>
+              </div>
+            </div>
+          </section>
+        ) : null}
 
         {/* Alerts */}
         {errorMsg ? (
@@ -667,12 +932,22 @@ export function ExecutionConsoleView({ userEmail }: ExecutionConsoleViewProps) {
                 Aucun livrable enregistré pour cette mission.
               </p>
             ) : (
-              <div className="mt-4 max-h-56 space-y-2.5 overflow-y-auto pr-1">
+              <div className="mt-4 max-h-64 space-y-2.5 overflow-y-auto pr-1">
                 {deliverables.map((item) => {
                   const statusMeta = DELIVERABLE_STATUS_LABELS[item.validation_status] ?? {
                     label: item.validation_status,
                     className: "border-nexora-border text-nexora-muted",
                   };
+                  const storage = readStorageMeta(item.payload_json);
+                  const syncMeta = storage
+                    ? STORAGE_SYNC_LABELS[storage.sync_status] ?? {
+                        label: storage.sync_status,
+                        className: "border-nexora-border text-nexora-muted",
+                      }
+                    : null;
+                  const canValidate =
+                    item.validation_status === "pending" ||
+                    item.validation_status === "pending_validation";
                   return (
                     <div
                       key={item.id}
@@ -684,37 +959,72 @@ export function ExecutionConsoleView({ userEmail }: ExecutionConsoleViewProps) {
                           <p className="mt-0.5 font-mono text-[10px] text-nexora-muted">
                             {item.deliverable_type} · {formatDate(item.created_at)}
                             {item.sha256_digest ? ` · sha256:${item.sha256_digest.slice(0, 10)}` : ""}
+                            {storage?.size_bytes !== undefined
+                              ? ` · ${formatBytes(storage.size_bytes)}`
+                              : ""}
                           </p>
                         </div>
-                        <span
-                          className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${statusMeta.className}`}
-                        >
-                          {statusMeta.label}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {syncMeta ? (
+                            <span
+                              className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${syncMeta.className}`}
+                            >
+                              {syncMeta.label}
+                            </span>
+                          ) : null}
+                          <span
+                            className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${statusMeta.className}`}
+                          >
+                            {statusMeta.label}
+                          </span>
+                        </div>
                       </div>
                       {item.content_summary ? (
                         <p className="mt-2 text-xs text-nexora-muted">{item.content_summary}</p>
                       ) : null}
-                      {item.validation_status === "pending" ? (
-                        <div className="mt-2.5 flex gap-2">
-                          <button
-                            type="button"
-                            onClick={() => void handleValidateDeliverable(item.id, "validated")}
-                            disabled={busyAction !== null}
-                            className="rounded-lg border border-nexora-emerald/50 bg-nexora-emerald/15 px-2.5 py-1 font-mono text-[10px] text-nexora-emerald transition hover:bg-nexora-emerald/25 disabled:opacity-50"
-                          >
-                            Valider
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleValidateDeliverable(item.id, "rejected")}
-                            disabled={busyAction !== null}
-                            className="rounded-lg border border-nexora-pink/50 bg-nexora-pink/15 px-2.5 py-1 font-mono text-[10px] text-nexora-pink transition hover:bg-nexora-pink/25 disabled:opacity-50"
-                          >
-                            Rejeter
-                          </button>
-                        </div>
+                      {storage ? (
+                        <p className="mt-1.5 truncate font-mono text-[10px] text-nexora-muted">
+                          NexoraDoc : {storage.relative_path}
+                        </p>
                       ) : null}
+                      {storage?.sync_error ? (
+                        <p className="mt-1 text-[11px] text-nexora-pink">{storage.sync_error}</p>
+                      ) : null}
+                      <div className="mt-2.5 flex flex-wrap gap-2">
+                        {canValidate ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void handleValidateDeliverable(item.id, "validated")}
+                              disabled={busyAction !== null}
+                              className="rounded-lg border border-nexora-emerald/50 bg-nexora-emerald/15 px-2.5 py-1 font-mono text-[10px] text-nexora-emerald transition hover:bg-nexora-emerald/25 disabled:opacity-50"
+                            >
+                              Valider
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleValidateDeliverable(item.id, "rejected")}
+                              disabled={busyAction !== null}
+                              className="rounded-lg border border-nexora-pink/50 bg-nexora-pink/15 px-2.5 py-1 font-mono text-[10px] text-nexora-pink transition hover:bg-nexora-pink/25 disabled:opacity-50"
+                            >
+                              Rejeter
+                            </button>
+                          </>
+                        ) : null}
+                        {storage &&
+                        storage.sync_status !== "synced" &&
+                        storageStatus?.rclone_sync_enabled ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleSyncDeliverableDrive(item.id)}
+                            disabled={busyAction !== null}
+                            className="inline-flex items-center gap-1 rounded-lg border border-nexora-cyan/50 bg-nexora-cyan/15 px-2.5 py-1 font-mono text-[10px] text-nexora-cyan transition hover:bg-nexora-cyan/25 disabled:opacity-50"
+                          >
+                            <CloudUpload className="h-3 w-3" />
+                            Synchroniser Drive
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
                   );
                 })}
@@ -722,60 +1032,171 @@ export function ExecutionConsoleView({ userEmail }: ExecutionConsoleViewProps) {
             )}
 
             {selectedMission ? (
-              <form
-                onSubmit={handleCreateDeliverable}
-                className="mt-4 space-y-2.5 border-t border-nexora-border/70 pt-4"
-              >
-                <p className="font-mono text-[11px] uppercase tracking-wider text-nexora-muted">
-                  Déclarer un livrable
-                </p>
-                <div className="grid gap-2.5 sm:grid-cols-3">
-                  <input
-                    type="text"
-                    value={newTitle}
-                    onChange={(e) => setNewTitle(e.target.value)}
-                    placeholder="Titre du livrable"
-                    required
-                    className="rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 text-xs text-white placeholder:text-nexora-muted/60 sm:col-span-2"
-                  />
-                  <select
-                    value={newType}
-                    onChange={(e) => setNewType(e.target.value)}
-                    className="rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 text-xs text-white"
-                  >
-                    <option value="report">Rapport</option>
-                    <option value="analysis">Analyse</option>
-                    <option value="document">Document</option>
-                    <option value="file">Fichier</option>
-                    <option value="structured_result">Résultat structuré</option>
-                    <option value="resource_ref">Référence</option>
-                  </select>
+              <div className="mt-4 space-y-3 border-t border-nexora-border/70 pt-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-mono text-[11px] uppercase tracking-wider text-nexora-muted">
+                    Ajouter un livrable
+                  </p>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setDeliverableMode("drive")}
+                      className={`rounded-full border px-2.5 py-0.5 font-mono text-[10px] transition ${
+                        deliverableMode === "drive"
+                          ? "border-nexora-cyan/60 bg-nexora-cyan/15 text-nexora-cyan"
+                          : "border-nexora-border text-nexora-muted hover:text-white"
+                      }`}
+                    >
+                      Déposer dans NexoraDoc
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeliverableMode("ref")}
+                      className={`rounded-full border px-2.5 py-0.5 font-mono text-[10px] transition ${
+                        deliverableMode === "ref"
+                          ? "border-nexora-cyan/60 bg-nexora-cyan/15 text-nexora-cyan"
+                          : "border-nexora-border text-nexora-muted hover:text-white"
+                      }`}
+                    >
+                      Lien / référence
+                    </button>
+                  </div>
                 </div>
-                <input
-                  type="text"
-                  value={newSummary}
-                  onChange={(e) => setNewSummary(e.target.value)}
-                  placeholder="Résumé synthétique (optionnel)"
-                  className="w-full rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 text-xs text-white placeholder:text-nexora-muted/60"
-                />
-                <div className="flex flex-wrap gap-2">
-                  <input
-                    type="text"
-                    value={newUri}
-                    onChange={(e) => setNewUri(e.target.value)}
-                    placeholder="URI ou chemin de ressource (optionnel)"
-                    className="min-w-0 flex-1 rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 text-xs text-white placeholder:text-nexora-muted/60"
-                  />
-                  <button
-                    type="submit"
-                    disabled={creatingDeliverable}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-nexora-cyan/60 bg-nexora-cyan/15 px-3.5 py-2 font-mono text-xs text-nexora-cyan transition hover:bg-nexora-cyan/25 disabled:opacity-50"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    {creatingDeliverable ? "Ajout..." : "Ajouter"}
-                  </button>
-                </div>
-              </form>
+
+                {deliverableMode === "drive" ? (
+                  <form onSubmit={handleStoreDeliverableDrive} className="space-y-2.5">
+                    <div className="grid gap-2.5 sm:grid-cols-3">
+                      <input
+                        type="text"
+                        value={newTitle}
+                        onChange={(e) => setNewTitle(e.target.value)}
+                        placeholder="Titre du livrable"
+                        required
+                        className="rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 text-xs text-white placeholder:text-nexora-muted/60 sm:col-span-2"
+                      />
+                      <select
+                        value={newType}
+                        onChange={(e) => setNewType(e.target.value)}
+                        className="rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 text-xs text-white"
+                      >
+                        <option value="document">Document</option>
+                        <option value="report">Rapport</option>
+                        <option value="analysis">Analyse</option>
+                        <option value="file">Fichier</option>
+                        <option value="structured_result">Résultat structuré</option>
+                      </select>
+                    </div>
+                    <div className="grid gap-2.5 sm:grid-cols-2">
+                      <input
+                        type="text"
+                        value={uploadFilename}
+                        onChange={(e) => setUploadFilename(e.target.value)}
+                        placeholder="Nom de fichier (ex. spec.md)"
+                        className="rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 font-mono text-xs text-white placeholder:text-nexora-muted/60"
+                      />
+                      <label className="flex cursor-pointer items-center justify-center rounded-xl border border-dashed border-nexora-border bg-[#0d0e1f] px-3 py-2 font-mono text-[11px] text-nexora-muted transition hover:border-nexora-cyan/60 hover:text-white">
+                        <span className="truncate">
+                          {uploadFile
+                            ? `${uploadFile.name} (${formatBytes(uploadFile.size)})`
+                            : "Choisir un fichier (max 1 Mo)"}
+                        </span>
+                        <input
+                          type="file"
+                          onChange={handleFileSelected}
+                          className="sr-only"
+                        />
+                      </label>
+                    </div>
+                    {!uploadFile ? (
+                      <textarea
+                        value={uploadText}
+                        onChange={(e) => setUploadText(e.target.value)}
+                        rows={3}
+                        placeholder="Ou saisissez directement le contenu Markdown / texte..."
+                        className="w-full rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 font-mono text-xs text-white placeholder:text-nexora-muted/60"
+                      />
+                    ) : null}
+                    <input
+                      type="text"
+                      value={newSummary}
+                      onChange={(e) => setNewSummary(e.target.value)}
+                      placeholder="Résumé synthétique (optionnel)"
+                      className="w-full rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 text-xs text-white placeholder:text-nexora-muted/60"
+                    />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs text-nexora-muted">
+                        <input
+                          type="checkbox"
+                          checked={syncNow}
+                          onChange={(e) => setSyncNow(e.target.checked)}
+                          disabled={!storageStatus?.rclone_sync_enabled}
+                          className="rounded border-nexora-border"
+                        />
+                        Copier immédiatement vers Google Drive (rclone copyto)
+                      </label>
+                      <button
+                        type="submit"
+                        disabled={
+                          creatingDeliverable || storageStatus?.backend !== "local_rclone"
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-nexora-cyan/60 bg-nexora-cyan/15 px-3.5 py-2 font-mono text-xs text-nexora-cyan transition hover:bg-nexora-cyan/25 disabled:opacity-50"
+                      >
+                        <CloudUpload className="h-3.5 w-3.5" />
+                        {creatingDeliverable ? "Dépôt..." : "Déposer"}
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <form onSubmit={handleCreateDeliverable} className="space-y-2.5">
+                    <div className="grid gap-2.5 sm:grid-cols-3">
+                      <input
+                        type="text"
+                        value={newTitle}
+                        onChange={(e) => setNewTitle(e.target.value)}
+                        placeholder="Titre du livrable"
+                        required
+                        className="rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 text-xs text-white placeholder:text-nexora-muted/60 sm:col-span-2"
+                      />
+                      <select
+                        value={newType}
+                        onChange={(e) => setNewType(e.target.value)}
+                        className="rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 text-xs text-white"
+                      >
+                        <option value="report">Rapport</option>
+                        <option value="analysis">Analyse</option>
+                        <option value="document">Document</option>
+                        <option value="file">Fichier</option>
+                        <option value="structured_result">Résultat structuré</option>
+                        <option value="resource_ref">Référence</option>
+                      </select>
+                    </div>
+                    <input
+                      type="text"
+                      value={newSummary}
+                      onChange={(e) => setNewSummary(e.target.value)}
+                      placeholder="Résumé synthétique (optionnel)"
+                      className="w-full rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 text-xs text-white placeholder:text-nexora-muted/60"
+                    />
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        type="text"
+                        value={newUri}
+                        onChange={(e) => setNewUri(e.target.value)}
+                        placeholder="URI ou lien Google Drive (optionnel)"
+                        className="min-w-0 flex-1 rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 text-xs text-white placeholder:text-nexora-muted/60"
+                      />
+                      <button
+                        type="submit"
+                        disabled={creatingDeliverable}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-nexora-cyan/60 bg-nexora-cyan/15 px-3.5 py-2 font-mono text-xs text-nexora-cyan transition hover:bg-nexora-cyan/25 disabled:opacity-50"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        {creatingDeliverable ? "Ajout..." : "Ajouter"}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
             ) : null}
           </section>
         </div>
