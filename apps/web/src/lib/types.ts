@@ -152,6 +152,7 @@ export type NexoraEventType =
   | "collaboration.accepted"
   | "collaboration.rejected"
   | "agent.message.created"
+  | "message.sent"
   | "workflow.created"
   | "workflow.transitioned"
   | "workflow.blocked"
@@ -1364,4 +1365,27 @@ export interface ExecutionRecoveryResponse {
   missions_needing_intervention: string[];
   pending_outbox_count: number;
   failed_outbox_count: number;
+}
+
+export interface VirtualAgentMessageItem {
+  id: string;
+  sender_type: "ceo" | "agent" | string;
+  content: string;
+  structured_payload: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface VirtualAgentThreadResponse {
+  conversation_id: string | null;
+  agent_id: string;
+  agent_slug: string;
+  agent_name: string;
+  is_enabled: boolean;
+  is_executable: boolean;
+  llm_enabled: boolean;
+  runtime_enabled: boolean;
+  ollama_enabled?: boolean;
+  ollama_model?: string | null;
+  mode: string;
+  messages: VirtualAgentMessageItem[];
 }

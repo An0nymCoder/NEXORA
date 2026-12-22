@@ -1,52 +1,51 @@
 import { expect, test } from "@playwright/test";
 
-test.describe("NEXORA Phase 7 E2E — Virtual Headquarters", () => {
+test.describe("NEXORA Bureau des agents E2E", () => {
+  test.use({ contextOptions: { reducedMotion: "reduce" } });
+
   test("redirige vers /login si non authentifié sur /virtual-hq", async ({ page }) => {
     await page.goto("/virtual-hq");
     await expect(page).toHaveURL(/\/login/);
   });
 
-  test("parcours Siège Virtuel : navigation étages, espaces, fiche agent et verrouillage Phase 6/7", async ({
+  test("atterrit directement sur le bureau isométrique sans sidebar et permet d'écrire à un agent", async ({
     page,
   }) => {
+    test.setTimeout(60_000);
     await page.goto("/login");
     await page.getByLabel(/Email/i).fill("ceo@nexora.dev");
     await page.getByLabel(/Mot de passe/i).fill("Valid-CEO-Pass-2026!");
     await page.getByRole("button", { name: /Accéder à NEXORA/i }).click();
-    await expect(page).toHaveURL(/\/dashboard/);
 
-    await page
-      .getByRole("navigation", { name: "Navigation principale" })
-      .getByRole("link", { name: "Siège Virtuel", exact: true })
-      .click();
-    await expect(page).toHaveURL(/\/virtual-hq/, { timeout: 15000 });
+    await expect(page).toHaveURL(/\/virtual-hq/, { timeout: 30_000 });
+    await expect(page.getByRole("img", { name: "Bureau isométrique de NEXORA" })).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Navigation principale" })).toHaveCount(0);
 
-    await expect(
-      page.getByText(/Siège Virtuel NEXORA — Visualisation & Commandement/i),
-    ).toBeVisible();
-    await expect(page.getByText(/Exécution réelle verrouillée/i)).toBeVisible();
+    // Bascule Phase 1 / Phase 2
+    await page.getByRole("button", { name: "Phase 1 · 5 agents" }).click();
+    await expect(page.getByRole("button", { name: "Écrire à Software Analyst" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Phase 2 · 23 agents" }).click();
+    await expect(page.getByRole("button", { name: "Écrire à Software Analyst" })).toBeVisible();
 
-    // Bascule Plan 2D et navigation entre espaces
-    await page.getByRole("button", { name: /Plan 2D/i }).click();
-    await expect(page.getByTestId("virtual-hq-2d-floorplan")).toBeVisible();
+    // Attendre la fin du chargement réel avant la capture
+    await expect(page.getByText(/Chargement…/i)).toHaveCount(0, { timeout: 15_000 });
 
-    await page.getByRole("button", { name: "CEO Office" }).first().click();
-    await expect(page.getByTestId("virtual-hq-ceo-office")).toBeVisible();
-
-    await page.getByRole("button", { name: "R&D Laboratory" }).first().click();
-    await expect(page.getByTestId("virtual-hq-rd-lab")).toBeVisible();
-
-    await page.getByRole("button", { name: "Développement" }).first().click();
-    await expect(page.getByTestId("virtual-hq-department-view")).toBeVisible();
-
-    // Cliquer sur l'avatar de Moussa ouvre la fiche détaillée
-    await page.getByRole("button", { name: "Moussa", exact: true }).first().click();
-    await expect(page.getByTestId("virtual-hq-agent-profile")).toBeVisible();
-    await expect(page.getByText(/Audit sécurité automatisé/i)).toBeVisible();
-
-    // Capture d'écran actualisée du Siège Virtuel
+    // Capture plein écran du bureau isométrique
     await page.screenshot({
-      path: "test-results/phase7-virtual-hq-desktop.png",
+      path: "test-results/bureau-isometrique-desktop.png",
+      fullPage: true,
+    });
+
+    // Cliquer sur Moussa ouvre le panneau de discussion et enregistre le message
+    await page.getByRole("button", { name: "Écrire à Moussa" }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.getByPlaceholder(/Écris à Moussa/i).fill("Bonjour Moussa, point technique ?");
+    await page.getByRole("button", { name: "Envoyer", exact: true }).click();
+    await expect(page.getByText("Bonjour Moussa, point technique ?")).toBeVisible();
+    await expect(page.getByText(/Bien reçu, CEO/i)).toBeVisible();
+
+    await page.screenshot({
+      path: "test-results/bureau-chat-moussa.png",
       fullPage: false,
     });
   });

@@ -28,3 +28,53 @@ body {
     outline-offset: 2px;
   }
 }
+
+@keyframes nexora-bureau-bob {
+  0%,
+  100% {
+    translate: 0 0;
+  }
+  50% {
+    translate: 0 -3px;
+  }
+}
+
+.nexora-ag {
+  cursor: pointer;
+}
+
+.nexora-ag .nexora-rb {
+  transition: filter 0.15s ease;
+  animation: nexora-bureau-bob 3.4s ease-in-out infinite;
+}
+
+.nexora-ag:nth-child(3n) .nexora-rb {
+  animation-delay: -1.1s;
+}
+
+.nexora-ag:nth-child(3n + 1) .nexora-rb {
+  animation-delay: -2.2s;
+}
+
+.nexora-ag:hover .nexora-rb,
+.nexora-ag:focus-visible .nexora-rb {
+  filter: brightness(1.35);
+  animation-play-state: paused;
+}
+
+.nexora-ag.is-sp .nexora-lb {
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  pointer-events: none;
+}
+
+.nexora-ag.is-sp:hover .nexora-lb,
+.nexora-ag.is-sp:focus-visible .nexora-lb {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nexora-ag .nexora-rb {
+    animation: none;
+  }
+}

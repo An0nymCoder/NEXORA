@@ -21,7 +21,8 @@ test.describe("NEXORA E2E — Parcours CEO, Supervision, Exécution, FinOps, Gou
     await page.getByLabel(/Mot de passe/i).fill("Valid-CEO-Pass-2026!");
     await page.getByRole("button", { name: /Accéder à NEXORA|Se connecter|Connexion/i }).click();
 
-    await expect(page).toHaveURL(/\/dashboard/);
+    await expect(page).toHaveURL(/\/virtual-hq/);
+    await page.goto("/dashboard");
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
 
     const nav = page.getByRole("navigation", { name: "Navigation principale" });
@@ -61,7 +62,7 @@ test.describe("NEXORA E2E — Parcours CEO, Supervision, Exécution, FinOps, Gou
     await page.getByLabel(/Email/i).fill("viewer@nexora.dev");
     await page.getByLabel(/Mot de passe/i).fill("Valid-Viewer-Pass-2026!");
     await page.getByRole("button", { name: /Accéder à NEXORA|Se connecter|Connexion/i }).click();
-    await expect(page).toHaveURL(/\/dashboard/);
+    await expect(page).toHaveURL(/\/virtual-hq/);
 
     await page.goto("/governance");
     await expect(page.getByText(/Demandes de gouvernance/i)).toBeVisible();

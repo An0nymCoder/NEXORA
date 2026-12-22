@@ -13,12 +13,12 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
   if (token) {
     const session = await fetchFromBackend<AuthSessionResponse>("/auth/me", { token });
     if (session.ok) {
-      redirect("/dashboard");
+      redirect("/virtual-hq");
     }
   }
 
   const params = await searchParams;
-  const nextPath = typeof params.next === "string" ? params.next : "/dashboard";
+  const nextPath = typeof params.next === "string" ? params.next : "/virtual-hq";
 
   return (
     <main className="flex min-h-screen items-center justify-center px-4 py-12">

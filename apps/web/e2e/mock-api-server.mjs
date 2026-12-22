@@ -866,6 +866,45 @@ const server = http.createServer(async (req, res) => {
     });
   }
 
+  if (path === `/api/v1/virtual-office/agents/${AGENT_MOUSSA_ID}/messages`) {
+    globalThis.__bureauThreads = globalThis.__bureauThreads || {};
+    const list = (globalThis.__bureauThreads[AGENT_MOUSSA_ID] =
+      globalThis.__bureauThreads[AGENT_MOUSSA_ID] || []);
+    if (req.method === "POST") {
+      const body = await readBody(req);
+      const text = String(body.content || "").trim();
+      list.push(
+        {
+          id: `msg-ceo-${Date.now()}`,
+          sender_type: "ceo",
+          content: text,
+          structured_payload: { channel: "virtual_office", llm_invoked: false },
+          created_at: new Date().toISOString(),
+        },
+        {
+          id: `msg-agent-${Date.now() + 1}`,
+          sender_type: "agent",
+          content:
+            "Bien reçu, CEO. Votre message est enregistré dans mon fil de discussion. Mode Discussion actif uniquement.",
+          structured_payload: { channel: "virtual_office", llm_invoked: false },
+          created_at: new Date().toISOString(),
+        },
+      );
+    }
+    return json(res, 200, {
+      conversation_id: "conv-moussa-mock",
+      agent_id: AGENT_MOUSSA_ID,
+      agent_slug: "moussa",
+      agent_name: "Moussa",
+      is_enabled: true,
+      is_executable: false,
+      llm_enabled: false,
+      runtime_enabled: false,
+      mode: "discussion_locked",
+      messages: list,
+    });
+  }
+
   if (path === `/api/v1/virtual-office/agents/${AGENT_MOUSSA_ID}`) {
     return json(res, 200, {
       agent: {

@@ -12,7 +12,7 @@ interface LoginFormProps {
   nextPath?: string;
 }
 
-function safeNextPath(raw: string | undefined, fallback = "/dashboard"): string {
+function safeNextPath(raw: string | undefined, fallback = "/virtual-hq"): string {
   if (!raw || typeof raw !== "string") return fallback;
   const trimmed = raw.trim();
   if (!trimmed.startsWith("/")) return fallback;
@@ -22,7 +22,7 @@ function safeNextPath(raw: string | undefined, fallback = "/dashboard"): string 
   return trimmed;
 }
 
-export function LoginForm({ nextPath = "/dashboard" }: LoginFormProps) {
+export function LoginForm({ nextPath = "/virtual-hq" }: LoginFormProps) {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -49,7 +49,7 @@ export function LoginForm({ nextPath = "/dashboard" }: LoginFormProps) {
         method: "POST",
         body: { email: normalizedEmail, password },
       });
-      const safeTarget = safeNextPath(nextPath, "/dashboard");
+      const safeTarget = safeNextPath(nextPath, "/virtual-hq");
       router.push(safeTarget);
       router.refresh();
     } catch (error) {

@@ -7,5 +7,5 @@ export default async function HomePage() {
   if (!token) {
     redirect("/login");
   }
-  redirect("/dashboard");
+  redirect("/virtual-hq");
 }
