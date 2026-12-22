@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import logging
@@ -17,6 +19,7 @@ from app.core.config import Settings
 from app.database.models.agent import Agent
 from app.database.models.ai_budget import AiBudgetAccount, AiBudgetReservation
 from app.database.models.mission import Mission, MissionDeliverable, MissionLog
+from app.database.models.organization import Organization
 from app.database.models.runtime_session import RuntimeSession
 from app.database.models.skill import MissionSkillSelection, Skill
 from app.database.models.user import User
@@ -33,6 +36,7 @@ from app.modules.skills.importer import (
     SkillSecurityError,
     compute_directory_sha256,
 )
+from app.modules.storage.drive_storage import DriveStorageError, LocalRcloneDriveStorage
 from app.repositories.audit_repository import AuditRepository
 
 logger = logging.getLogger(__name__)
@@ -779,6 +783,207 @@ class ExecutionEngineService:
         )
         await self.session.flush()
         return item
+
+    async def store_deliverable_file(
+        self,
+        *,
+        mission_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        actor: User,
+        deliverable_type: str,
+        title: str,
+        filename: str,
+        content_text: str | None = None,
+        content_base64: str | None = None,
+        content_type: str | None = None,
+        content_summary: str = "",
+        produced_by_agent_id: uuid.UUID | None = None,
+        sync_now: bool = True,
+        storage: LocalRcloneDriveStorage | None = None,
+    ) -> MissionDeliverable:
+        """Persist a deliverable artifact in local NexoraDoc + optional non-destructive rclone."""
+        await self._load_mission(mission_id, organization_id)
+        if produced_by_agent_id is not None:
+            agent = (
+                await self.session.execute(
+                    select(Agent).where(
+                        Agent.id == produced_by_agent_id,
+                        Agent.organization_id == organization_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if agent is None:
+                raise ExecutionEngineError(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Agent producteur introuvable dans cette organisation.",
+                )
+
+        if content_text is not None:
+            raw_bytes = content_text.encode("utf-8")
+        elif content_base64 is not None:
+            try:
+                raw_bytes = base64.b64decode(content_base64, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise ExecutionEngineError(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Contenu base64 invalide.",
+                ) from exc
+        else:
+            raise ExecutionEngineError(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Contenu du livrable manquant.",
+            )
+
+        if len(raw_bytes) > self.settings.DRIVE_API_UPLOAD_MAX_BYTES:
+            raise ExecutionEngineError(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=(
+                    f"Fichier trop volumineux ({len(raw_bytes)} octets > "
+                    f"{self.settings.DRIVE_API_UPLOAD_MAX_BYTES} octets)."
+                ),
+            )
+
+        org = (
+            await self.session.execute(
+                select(Organization).where(Organization.id == organization_id)
+            )
+        ).scalar_one_or_none()
+        org_slug = org.slug if org is not None else "nexora"
+
+        deliverable_id = uuid.uuid4()
+        adapter = storage or LocalRcloneDriveStorage.from_settings(self.settings)
+        try:
+            stored = await adapter.store_bytes(
+                organization_slug=org_slug,
+                mission_id=mission_id,
+                deliverable_id=deliverable_id,
+                filename=filename,
+                data=raw_bytes,
+                title=title,
+                deliverable_type=deliverable_type,
+                content_type=content_type,
+                sync_now=sync_now,
+            )
+        except DriveStorageError as exc:
+            raise ExecutionEngineError(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+
+        storage_meta = {
+            "backend": "local_rclone",
+            "relative_path": stored.relative_path,
+            "metadata_relative_path": stored.metadata_relative_path,
+            "rclone_remote_path": stored.rclone_remote_path,
+            "size_bytes": stored.size_bytes,
+            "content_type": stored.content_type,
+            "sync_status": stored.sync_status,
+            "sync_error": stored.sync_error,
+            "synced_at": stored.synced_at,
+        }
+        item = MissionDeliverable(
+            id=deliverable_id,
+            organization_id=organization_id,
+            mission_id=mission_id,
+            produced_by_agent_id=produced_by_agent_id,
+            deliverable_type=deliverable_type,
+            title=title,
+            content_summary=content_summary,
+            resource_uri=None,
+            payload_json={"storage": storage_meta},
+            sha256_digest=stored.sha256_digest,
+            validation_status="pending_validation",
+        )
+        self.session.add(item)
+        await self.audit.record(
+            actor_user_id=actor.id,
+            actor_type="user",
+            action="deliverable.stored",
+            target_type="mission_deliverable",
+            target_id=str(item.id),
+            status="success",
+            details={
+                "organization_id": str(organization_id),
+                "mission_id": str(mission_id),
+                "relative_path": stored.relative_path,
+                "size_bytes": stored.size_bytes,
+                "sync_status": stored.sync_status,
+            },
+        )
+        await persist_event(
+            self.session,
+            event_type="deliverable.registered",
+            aggregate_type="mission_deliverable",
+            aggregate_id=str(item.id),
+            organization_id=organization_id,
+            actor_id=str(actor.id),
+            payload={
+                "deliverable_id": str(item.id),
+                "mission_id": str(mission_id),
+                "sync_status": stored.sync_status,
+            },
+        )
+        await self.session.flush()
+        await self.session.refresh(item)
+        return item
+
+    async def sync_deliverable_to_drive(
+        self,
+        *,
+        deliverable_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        actor: User,
+        storage: LocalRcloneDriveStorage | None = None,
+    ) -> dict[str, Any]:
+        item = (
+            await self.session.execute(
+                select(MissionDeliverable).where(
+                    MissionDeliverable.id == deliverable_id,
+                    MissionDeliverable.organization_id == organization_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if item is None:
+            raise ExecutionEngineError(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Livrable introuvable."
+            )
+        payload = dict(item.payload_json or {})
+        storage_meta = dict(payload.get("storage") or {})
+        rel_path = storage_meta.get("relative_path")
+        if not isinstance(rel_path, str) or not rel_path:
+            raise ExecutionEngineError(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Ce livrable n'est pas associé à un fichier local NexoraDoc.",
+            )
+        adapter = storage or LocalRcloneDriveStorage.from_settings(self.settings)
+        try:
+            result = await adapter.sync_existing(
+                relative_path=rel_path,
+                metadata_relative_path=storage_meta.get("metadata_relative_path"),
+            )
+        except DriveStorageError as exc:
+            raise ExecutionEngineError(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+
+        storage_meta.update(result)
+        payload["storage"] = storage_meta
+        item.payload_json = payload
+        await self.audit.record(
+            actor_user_id=actor.id,
+            actor_type="user",
+            action="deliverable.drive_synced",
+            target_type="mission_deliverable",
+            target_id=str(item.id),
+            status="success" if result["sync_status"] == "synced" else "failure",
+            details={
+                "organization_id": str(organization_id),
+                "sync_status": result["sync_status"],
+            },
+        )
+        await self.session.flush()
+        return {"deliverable_id": item.id, **result}
 
     async def _load_mission(
         self, mission_id: uuid.UUID, organization_id: uuid.UUID

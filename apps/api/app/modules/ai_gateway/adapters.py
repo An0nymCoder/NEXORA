@@ -37,7 +37,8 @@ from app.schemas.runtime import RuntimeInstructionRequest
 
 _SHARED_RUNTIME_LOCK = threading.Lock()
 _SHARED_RUNTIME_ADAPTERS: dict[
-    tuple[str, str, int, int, int, int, int, int, bool], AntigravityRuntimeAdapter
+    tuple[str, str, int, int, int, int, int, int, bool, str, str, str, str],
+    AntigravityRuntimeAdapter,
 ] = {}
 
 
@@ -45,6 +46,7 @@ def get_shared_planning_runtime_adapter(settings: Settings) -> AntigravityRuntim
     """Return a process-wide AntigravityRuntimeAdapter sharing its concurrency semaphore."""
     ws_root = settings.resolved_workspaces_root
     binary_path = Path(settings.ANTIGRAVITY_BINARY_PATH)
+    seccomp_path = settings.resolved_seccomp_profile_path
     key = (
         str(ws_root),
         str(binary_path),
@@ -55,6 +57,10 @@ def get_shared_planning_runtime_adapter(settings: Settings) -> AntigravityRuntim
         int(settings.AI_PLANNER_TIMEOUT_SECONDS),
         int(settings.RUNTIME_MAX_IDLE_SECONDS),
         bool(settings.ANTIGRAVITY_PLANNING_ENABLED),
+        settings.RUNTIME_SANDBOX_MODE,
+        settings.RUNTIME_DOCKER_IMAGE,
+        str(seccomp_path),
+        settings.RUNTIME_DOCKER_USER,
     )
     with _SHARED_RUNTIME_LOCK:
         adapter = _SHARED_RUNTIME_ADAPTERS.get(key)
@@ -73,6 +79,10 @@ def get_shared_planning_runtime_adapter(settings: Settings) -> AntigravityRuntim
                 max_concurrent_sessions=settings.RUNTIME_MAX_CONCURRENT_SESSIONS,
                 require_existing_binary=settings.ANTIGRAVITY_PLANNING_ENABLED,
                 resource_limits=limits,
+                sandbox_mode=settings.RUNTIME_SANDBOX_MODE,
+                docker_image=settings.RUNTIME_DOCKER_IMAGE,
+                seccomp_profile_path=seccomp_path,
+                container_user=settings.RUNTIME_DOCKER_USER,
             )
             _SHARED_RUNTIME_ADAPTERS[key] = adapter
         return adapter

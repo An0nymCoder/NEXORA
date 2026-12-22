@@ -14,11 +14,15 @@ from app.database.session import get_db_session
 from app.modules.identity.permissions import require_permission
 from app.modules.phase5.access import accessible_organization_ids
 from app.modules.skills.execution_engine import SkillExecutionEngine
+from app.modules.storage.drive_storage import LocalRcloneDriveStorage
 from app.repositories.organization_repository import OrganizationRepository
 from app.schemas.execution import (
     DeliverableCreateRequest,
     DeliverableRead,
+    DeliverableStoreRequest,
+    DeliverableSyncResponse,
     DeliverableValidateRequest,
+    DriveStorageStatusResponse,
     ExecutionPrepareResponse,
     MissionApprovalBindingResponse,
     SkillExecutionRead,
@@ -172,6 +176,66 @@ async def create_mission_deliverable(
     )
     await session.commit()
     return DeliverableRead.model_validate(item)
+
+
+@router.get("/storage/status", response_model=DriveStorageStatusResponse)
+async def get_drive_storage_status(
+    _current_user: Annotated[User, Depends(require_permission("mission:read"))],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> DriveStorageStatusResponse:
+    """Read-only status of local NexoraDoc + non-destructive rclone Drive storage."""
+    storage = LocalRcloneDriveStorage.from_settings(settings)
+    info = storage.get_read_only_status()
+    return DriveStorageStatusResponse(
+        **info,
+        api_upload_max_bytes=settings.DRIVE_API_UPLOAD_MAX_BYTES,
+    )
+
+
+@router.post("/missions/{mission_id}/deliverables/store", response_model=DeliverableRead)
+async def store_mission_deliverable(
+    mission_id: uuid.UUID,
+    payload: DeliverableStoreRequest,
+    current_user: Annotated[User, Depends(require_permission("mission:write"))],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> DeliverableRead:
+    org_id = await _resolve_org_id(session, current_user)
+    svc = ExecutionEngineService(session=session, settings=settings)
+    item = await svc.store_deliverable_file(
+        mission_id=mission_id,
+        organization_id=org_id,
+        actor=current_user,
+        deliverable_type=payload.deliverable_type,
+        title=payload.title,
+        filename=payload.filename,
+        content_text=payload.content_text,
+        content_base64=payload.content_base64,
+        content_type=payload.content_type,
+        content_summary=payload.content_summary,
+        produced_by_agent_id=payload.produced_by_agent_id,
+        sync_now=payload.sync_now,
+    )
+    await session.commit()
+    return DeliverableRead.model_validate(item)
+
+
+@router.post("/deliverables/{deliverable_id}/sync-drive", response_model=DeliverableSyncResponse)
+async def sync_deliverable_drive_endpoint(
+    deliverable_id: uuid.UUID,
+    current_user: Annotated[User, Depends(require_permission("mission:write"))],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> DeliverableSyncResponse:
+    org_id = await _resolve_org_id(session, current_user)
+    svc = ExecutionEngineService(session=session, settings=settings)
+    result = await svc.sync_deliverable_to_drive(
+        deliverable_id=deliverable_id,
+        organization_id=org_id,
+        actor=current_user,
+    )
+    await session.commit()
+    return DeliverableSyncResponse(**result)
 
 
 @router.post("/deliverables/{deliverable_id}/validate", response_model=DeliverableRead)

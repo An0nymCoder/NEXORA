@@ -11,12 +11,19 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from app.core.logging import redact_text
 from app.modules.runtime.lifecycle import ResourceLimits, apply_posix_resource_limits
 from app.modules.runtime.ndjson_parser import AntigravityNdjsonParser
 from app.modules.runtime.port import AgentRuntimePort
+from app.modules.runtime.sandbox_profile import (
+    DEFAULT_SANDBOX_IMAGE,
+    DEFAULT_SANDBOX_USER,
+    build_docker_sandbox_args,
+    build_sandbox_profile,
+    resolve_seccomp_profile_path,
+)
 from app.modules.runtime.security import (
     AUTHORIZED_ANTIGRAVITY_BINARY,
     RuntimeSecurityError,
@@ -46,6 +53,7 @@ class _TrackedAntigravitySession:
     argv: list[str]
     work_dir: Path
     parser: AntigravityNdjsonParser
+    container_name: str | None = None
     status: RuntimeSessionStatus = "pending"
     process: Any | None = None
     interrupted: bool = False
@@ -79,6 +87,10 @@ class AntigravityRuntimeAdapter(AgentRuntimePort):
         require_existing_binary: bool = True,
         resource_limits: ResourceLimits | None = None,
         allow_real_calls: bool = False,
+        sandbox_mode: Literal["host", "docker"] = "host",
+        docker_image: str = DEFAULT_SANDBOX_IMAGE,
+        seccomp_profile_path: Path | None = None,
+        container_user: str = DEFAULT_SANDBOX_USER,
     ) -> None:
         self.binary_path = validate_binary_path(binary_path)
         self.workspaces_root = workspaces_root.resolve()
@@ -88,6 +100,14 @@ class AntigravityRuntimeAdapter(AgentRuntimePort):
         self._require_existing_binary = require_existing_binary
         self.resource_limits = resource_limits
         self._allow_real_calls = allow_real_calls
+        self.sandbox_mode = sandbox_mode
+        self.docker_image = docker_image
+        self.seccomp_profile_path = (
+            seccomp_profile_path.resolve()
+            if seccomp_profile_path is not None
+            else resolve_seccomp_profile_path()
+        )
+        self.container_user = container_user
         self._sessions: dict[uuid.UUID, _TrackedAntigravitySession] = {}
 
     def identify(self) -> RuntimeIdentity:
@@ -153,11 +173,6 @@ class AntigravityRuntimeAdapter(AgentRuntimePort):
         self._prune_terminal_sessions()
 
         self._verify_binary_ready()
-        argv = build_antigravity_cli_args(
-            binary_path=self.binary_path,
-            request=request,
-            workspaces_root=self.workspaces_root,
-        )
         ws_root = request.workspace_path.resolve()
         work_dir = (ws_root / "work").resolve()
         if work_dir.is_symlink():
@@ -168,6 +183,51 @@ class AntigravityRuntimeAdapter(AgentRuntimePort):
             if sub_dir.is_symlink():
                 raise RuntimeSecurityError(f"Isolated runtime directory cannot be a symlink: {sub}")
             sub_dir.mkdir(parents=True, exist_ok=True)
+
+        container_name: str | None = None
+        if self.sandbox_mode == "docker":
+            inner_argv = build_antigravity_cli_args(
+                binary_path=self.binary_path,
+                request=request,
+                workspaces_root=self.workspaces_root,
+                add_dir_override="/workspace/work",
+            )
+            effective_limits = self.resource_limits or ResourceLimits(
+                max_duration_seconds=request.timeout_seconds,
+                max_output_bytes=request.max_output_bytes,
+            )
+            profile = build_sandbox_profile(
+                effective_limits,
+                seccomp_profile_path=self.seccomp_profile_path,
+            )
+            container_name = f"nexora-rt-{request.session_id.hex[:16]}"
+            argv = build_docker_sandbox_args(
+                profile=profile,
+                workspace_work_dir=work_dir,
+                image=self.docker_image,
+                seccomp_profile_path=self.seccomp_profile_path,
+                readonly_mounts=[(self.binary_path, str(self.binary_path))],
+                extra_rw_mounts=[
+                    (ws_root / ".home", "/workspace/runtime/.home"),
+                    (ws_root / ".config", "/workspace/runtime/.config"),
+                    (ws_root / ".cache", "/workspace/runtime/.cache"),
+                ],
+                env={
+                    "HOME": "/workspace/runtime/.home",
+                    "XDG_CONFIG_HOME": "/workspace/runtime/.config",
+                    "XDG_CACHE_HOME": "/workspace/runtime/.cache",
+                    "TMPDIR": "/tmp",
+                },
+                container_name=container_name,
+                user=self.container_user,
+                command=inner_argv,
+            )
+        else:
+            argv = build_antigravity_cli_args(
+                binary_path=self.binary_path,
+                request=request,
+                workspaces_root=self.workspaces_root,
+            )
 
         loop = asyncio.get_running_loop()
         handle = RuntimeSessionHandle(
@@ -181,6 +241,7 @@ class AntigravityRuntimeAdapter(AgentRuntimePort):
             handle=handle,
             argv=argv,
             work_dir=work_dir,
+            container_name=container_name,
             parser=AntigravityNdjsonParser(session_id=request.session_id, is_simulated=False),
             result_future=loop.create_future(),
         )
@@ -208,6 +269,7 @@ class AntigravityRuntimeAdapter(AgentRuntimePort):
         tracked.interrupt_reason = reason
         tracked.status = "interrupted"
         await self._terminate_process(tracked.process)
+        await self._remove_container_if_needed(tracked.container_name)
         return True
 
     async def get_result(self, session_id: uuid.UUID) -> RuntimeExecutionResult:
@@ -262,7 +324,9 @@ class AntigravityRuntimeAdapter(AgentRuntimePort):
             if self._subprocess_exec is asyncio.create_subprocess_exec:
                 spawn_kwargs["stdin"] = asyncio.subprocess.DEVNULL
                 spawn_kwargs["limit"] = tracked.request.max_output_bytes
-                if self.resource_limits is not None:
+                # When Docker enforces cgroups v2 + seccomp inside the container, skip host RLIMITs
+                # so the docker CLI client itself can spawn its helper goroutines cleanly.
+                if self.sandbox_mode == "host" and self.resource_limits is not None:
                     limits = self.resource_limits
                     spawn_kwargs["preexec_fn"] = lambda: apply_posix_resource_limits(
                         limits, strict=True
@@ -452,6 +516,7 @@ class AntigravityRuntimeAdapter(AgentRuntimePort):
                         pass
                 if getattr(proc, "returncode", None) is None:
                     await self._terminate_process(proc)
+                    await self._remove_container_if_needed(tracked.container_name)
                     if tracked.status == "running":
                         tracked.status = "interrupted"
                 self._finalize_session(tracked)
@@ -563,6 +628,27 @@ class AntigravityRuntimeAdapter(AgentRuntimePort):
             collected += len(chunk)
             if collected <= max_bytes:
                 lines.append(chunk.decode("utf-8", errors="replace").rstrip("\n"))
+
+    async def _remove_container_if_needed(self, container_name: str | None) -> None:
+        if (
+            not container_name
+            or self.sandbox_mode != "docker"
+            or self._subprocess_exec is not asyncio.create_subprocess_exec
+        ):
+            return
+        try:
+            rm_proc = await asyncio.create_subprocess_exec(
+                "docker",
+                "rm",
+                "-f",
+                container_name,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await asyncio.wait_for(rm_proc.wait(), timeout=5.0)
+        except (OSError, TimeoutError):
+            logger.warning("Failed to force-remove sandbox container %s", container_name)
 
     @staticmethod
     async def _terminate_process(proc: Any) -> None:

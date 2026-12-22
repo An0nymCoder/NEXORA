@@ -23,6 +23,11 @@ from app.modules.runtime.lifecycle import (
     validate_runtime_transition,
 )
 from app.modules.runtime.process_supervisor import ProcessSupervisor, SupervisedProcessRecord
+from app.modules.runtime.sandbox_profile import (
+    SandboxProfile,
+    build_docker_sandbox_args,
+    build_sandbox_profile,
+)
 from app.modules.runtime.security import (
     RuntimeSecurityError,
     build_sanitized_subprocess_env,
@@ -136,6 +141,11 @@ class RuntimeManager:
             approved_skill_names=approved_skill_names or [],
         )
         effective_limits = limits or self.default_limits()
+        sandbox_profile = build_sandbox_profile(
+            effective_limits,
+            seccomp_profile_path=self.settings.resolved_seccomp_profile_path,
+            network_mode=self.settings.RUNTIME_SANDBOX_NETWORK_MODE,
+        )
         sanitized_env = build_sanitized_subprocess_env()
         sanitized_env.update(
             {
@@ -148,6 +158,11 @@ class RuntimeManager:
                 "NEXORA_WORKSPACE": str(workspace.work_dir),
             }
         )
+        limits_payload = effective_limits.to_dict()
+        limits_payload["sandbox_mode"] = self.settings.RUNTIME_SANDBOX_MODE
+        limits_payload["docker_image"] = self.settings.RUNTIME_DOCKER_IMAGE
+        limits_payload["docker_user"] = self.settings.RUNTIME_DOCKER_USER
+        limits_payload["sandbox_profile"] = sandbox_profile.to_dict()
 
         record = RuntimeSession(
             organization_id=organization_id,
@@ -164,7 +179,7 @@ class RuntimeManager:
             lifecycle_state="CREATED",
             sandbox_enabled=True,
             tool_permission_mode=self.settings.RUNTIME_REQUIRED_TOOL_PERMISSION,
-            resource_limits=effective_limits.to_dict(),
+            resource_limits=limits_payload,
             resource_usage={},
         )
         self.session.add(record)
@@ -183,6 +198,33 @@ class RuntimeManager:
             workspace=workspace,
             limits=effective_limits,
             sanitized_env=sanitized_env,
+        )
+
+    def build_docker_command(
+        self,
+        *,
+        session_id: uuid.UUID,
+        workspace: MissionWorkspace,
+        limits: ResourceLimits,
+        command: list[str] | None = None,
+        readonly_mounts: list[tuple[Path, str]] | None = None,
+    ) -> list[str]:
+        """Build hardened Docker sandbox argv derived from session limits and settings."""
+        seccomp_path = self.settings.resolved_seccomp_profile_path
+        profile: SandboxProfile = build_sandbox_profile(
+            limits,
+            seccomp_profile_path=seccomp_path,
+            network_mode=self.settings.RUNTIME_SANDBOX_NETWORK_MODE,
+        )
+        return build_docker_sandbox_args(
+            profile=profile,
+            workspace_work_dir=workspace.work_dir,
+            image=self.settings.RUNTIME_DOCKER_IMAGE,
+            seccomp_profile_path=seccomp_path,
+            readonly_mounts=readonly_mounts,
+            container_name=f"nexora-rt-{session_id.hex[:16]}",
+            user=self.settings.RUNTIME_DOCKER_USER,
+            command=command,
         )
 
     async def validate_session(

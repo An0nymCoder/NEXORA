@@ -70,6 +70,7 @@ def build_antigravity_cli_args(
     binary_path: Path,
     request: RuntimeInstructionRequest,
     workspaces_root: Path,
+    add_dir_override: str | None = None,
 ) -> list[str]:
     """Build deterministic argv list without shell=True and with strict governance flags."""
     validated_bin = validate_binary_path(binary_path)
@@ -81,6 +82,14 @@ def build_antigravity_cli_args(
     resolved_workspace = validate_workspace_path(request.workspace_path, workspaces_root)
     work_dir = resolved_workspace / "work"
     resolved_work = validate_workspace_path(work_dir, workspaces_root)
+    if add_dir_override is not None:
+        if add_dir_override != "/workspace/work":
+            raise RuntimeSecurityError(
+                f"Invalid container workdir override: '{add_dir_override}'."
+            )
+        target_add_dir = add_dir_override
+    else:
+        target_add_dir = str(resolved_work)
 
     settings_payload: dict[str, object] = {
         "toolPermission": "strict",
@@ -100,7 +109,7 @@ def build_antigravity_cli_args(
         "--settings",
         json.dumps(settings_payload, separators=(",", ":")),
         "--add-dir",
-        str(resolved_work),
+        target_add_dir,
     ]
 
     if request.disable_slash_commands:

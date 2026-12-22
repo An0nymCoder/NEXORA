@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class MissionApprovalBindingResponse(BaseModel):
@@ -45,6 +45,52 @@ class DeliverableCreateRequest(BaseModel):
 
 class DeliverableValidateRequest(BaseModel):
     decision: Literal["validated", "rejected"]
+
+
+class DeliverableStoreRequest(BaseModel):
+    deliverable_type: Literal[
+        "file", "report", "analysis", "document", "structured_result", "resource_ref"
+    ]
+    title: str = Field(..., min_length=2, max_length=240)
+    filename: str = Field(..., min_length=1, max_length=180)
+    content_text: str | None = None
+    content_base64: str | None = None
+    content_type: str | None = Field(default=None, max_length=120)
+    content_summary: str = ""
+    produced_by_agent_id: uuid.UUID | None = None
+    sync_now: bool = True
+
+    @model_validator(mode="after")
+    def validate_single_content_source(self) -> DeliverableStoreRequest:
+        has_text = self.content_text is not None
+        has_b64 = self.content_base64 is not None
+        if has_text == has_b64:
+            raise ValueError(
+                "Fournir exactement un champ parmi 'content_text' ou 'content_base64'."
+            )
+        return self
+
+
+class DriveStorageStatusResponse(BaseModel):
+    backend: Literal["disabled", "local_rclone"]
+    local_root: str
+    local_root_exists: bool
+    local_root_writable: bool
+    rclone_available: bool
+    rclone_sync_enabled: bool
+    rclone_remote_name: str
+    rclone_remote: str
+    max_file_bytes: int
+    api_upload_max_bytes: int
+    sync_mode: str
+
+
+class DeliverableSyncResponse(BaseModel):
+    deliverable_id: uuid.UUID
+    sync_status: str
+    sync_error: str | None = None
+    synced_at: str | None = None
+    rclone_remote_path: str | None = None
 
 
 class DeliverableRead(BaseModel):

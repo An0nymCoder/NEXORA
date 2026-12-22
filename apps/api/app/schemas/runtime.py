@@ -221,3 +221,11 @@ class RuntimeStatusResponse(BaseModel):
     max_concurrent_sessions: int
     default_timeout_seconds: int
     workspaces_root: str
+    sandbox_mode: Literal["docker", "host"] = "docker"
+    docker_image: str = "nexora-runtime-sandbox:local"
+    sandbox_network_mode: Literal["none"] = "none"
+    docker_available: bool = False
+    sandbox_image_present: bool = False
+    seccomp_profile_present: bool = False
+    cgroup_v2_available: bool = False
+    lot_1_agents: list[str] = Field(default_factory=list)

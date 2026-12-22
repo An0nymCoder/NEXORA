@@ -41,6 +41,10 @@ _FORBIDDEN_PASSWORD_PLACEHOLDERS = {
     "admin",
 }
 _SAFE_MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{1,127}$")
+_SAFE_DOCKER_IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,127}$")
+_SAFE_DOCKER_USER_RE = re.compile(r"^(\d+):(\d+)$")
+_SAFE_RCLONE_REMOTE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*:[A-Za-z0-9_./ -]*$")
+_SAFE_RCLONE_BINARY_RE = re.compile(r"^[A-Za-z0-9_./-]+$")
 _SUPPORTED_PLANNER_PROVIDERS = {"antigravity", "ollama"}
 
 
@@ -116,6 +120,11 @@ class Settings(BaseSettings):
     RUNTIME_MAX_RETRIES: int = Field(default=2, ge=0, le=5)
     RUNTIME_MAX_IDLE_SECONDS: int = Field(default=30, ge=5, le=600)
     RUNTIME_REQUIRED_TOOL_PERMISSION: Literal["strict"] = "strict"
+    RUNTIME_SANDBOX_MODE: Literal["docker", "host"] = "docker"
+    RUNTIME_DOCKER_IMAGE: str = "nexora-runtime-sandbox:local"
+    RUNTIME_SECCOMP_PROFILE_PATH: str = "infrastructure/docker/seccomp-nexora-runtime.json"
+    RUNTIME_DOCKER_USER: str = "10001:10001"
+    RUNTIME_SANDBOX_NETWORK_MODE: Literal["none"] = "none"
 
     AI_DEFAULT_PROVIDER: str = "antigravity"
     AI_DEFAULT_MODEL: str = "gemini-4-hydrogen-low"
@@ -171,6 +180,15 @@ class Settings(BaseSettings):
     SKILLS_QUARANTINE_ROOT: str = "var/skills_quarantine"
     SKILLS_ALLOW_SCRIPT_EXECUTION: bool = False
     LOCAL_RUNTIME_ENABLED: bool = False
+
+    DRIVE_STORAGE_BACKEND: Literal["disabled", "local_rclone"] = "disabled"
+    DRIVE_LOCAL_ROOT: str = "/home/an0nymcoder/Documents/NexoraDoc"
+    DRIVE_RCLONE_REMOTE: str = "gdrive:Documents/NexoraDoc"
+    DRIVE_RCLONE_BINARY: str = "rclone"
+    DRIVE_RCLONE_SYNC_ENABLED: bool = False
+    DRIVE_RCLONE_TIMEOUT_SECONDS: int = Field(default=60, ge=5, le=300)
+    DRIVE_MAX_FILE_BYTES: int = Field(default=26_214_400, ge=1024, le=104_857_600)
+    DRIVE_API_UPLOAD_MAX_BYTES: int = Field(default=1_048_576, ge=1024, le=1_572_864)
 
     OUTBOX_MAX_ATTEMPTS: int = Field(default=5, ge=1, le=20)
     OUTBOX_BASE_BACKOFF_SECONDS: float = Field(default=2.0, ge=0.1, le=60.0)
@@ -370,6 +388,61 @@ class Settings(BaseSettings):
     @property
     def resolved_skills_allowlist_path(self) -> Path:
         candidate = Path(self.SKILLS_ALLOWLIST_PATH)
+        if candidate.is_absolute():
+            return candidate.resolve()
+        return (REPO_ROOT / candidate).resolve()
+
+    @field_validator("RUNTIME_DOCKER_IMAGE")
+    @classmethod
+    def validate_docker_image(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned or cleaned.startswith("-") or not _SAFE_DOCKER_IMAGE_RE.fullmatch(cleaned):
+            raise ValueError(f"Image Docker sandbox invalide : '{value}'.")
+        return cleaned
+
+    @field_validator("RUNTIME_DOCKER_USER")
+    @classmethod
+    def validate_docker_user(cls, value: str) -> str:
+        cleaned = value.strip()
+        match = _SAFE_DOCKER_USER_RE.fullmatch(cleaned)
+        if not match:
+            raise ValueError("RUNTIME_DOCKER_USER doit être au format numérique 'uid:gid'.")
+        uid, gid = int(match.group(1)), int(match.group(2))
+        if uid <= 0 or gid <= 0:
+            raise ValueError("RUNTIME_DOCKER_USER ne peut pas utiliser root (uid/gid=0).")
+        return f"{uid}:{gid}"
+
+    @field_validator("DRIVE_RCLONE_REMOTE")
+    @classmethod
+    def validate_rclone_remote(cls, value: str) -> str:
+        cleaned = value.strip().rstrip("/")
+        if not cleaned:
+            return ""
+        if cleaned.startswith("-") or not _SAFE_RCLONE_REMOTE_RE.fullmatch(cleaned):
+            raise ValueError(f"DRIVE_RCLONE_REMOTE invalide : '{value}'.")
+        _, remote_path = cleaned.split(":", 1)
+        if ".." in Path(remote_path).parts:
+            raise ValueError("Traversal interdit dans DRIVE_RCLONE_REMOTE.")
+        return cleaned
+
+    @field_validator("DRIVE_RCLONE_BINARY")
+    @classmethod
+    def validate_rclone_binary(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned or cleaned.startswith("-") or not _SAFE_RCLONE_BINARY_RE.fullmatch(cleaned):
+            raise ValueError(f"DRIVE_RCLONE_BINARY invalide : '{value}'.")
+        return cleaned
+
+    @property
+    def resolved_seccomp_profile_path(self) -> Path:
+        candidate = Path(self.RUNTIME_SECCOMP_PROFILE_PATH)
+        if candidate.is_absolute():
+            return candidate.resolve()
+        return (REPO_ROOT / candidate).resolve()
+
+    @property
+    def resolved_drive_local_root(self) -> Path:
+        candidate = Path(self.DRIVE_LOCAL_ROOT)
         if candidate.is_absolute():
             return candidate.resolve()
         return (REPO_ROOT / candidate).resolve()

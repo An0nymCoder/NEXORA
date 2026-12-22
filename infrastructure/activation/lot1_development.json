@@ -1,0 +1,81 @@
+{
+  "wave": "lot-1-development",
+  "version": "1.0.0",
+  "auto_activate": false,
+  "description": "Progressive activation plan for Awa + Moussa + core development specialist trio.",
+  "budget_mode": "zero_budget_locked",
+  "agents": [
+    {
+      "slug": "awa",
+      "role": "Secrétaire Générale · Chief of Staff IA",
+      "department": "management",
+      "order": 1,
+      "mode": "planning_only",
+      "requires_budget": true,
+      "requires_sandbox": false
+    },
+    {
+      "slug": "moussa",
+      "role": "CTO · Development Lead",
+      "department": "development",
+      "order": 2,
+      "mode": "coordination_and_review",
+      "requires_budget": true,
+      "requires_sandbox": true
+    },
+    {
+      "slug": "software-analyst",
+      "role": "Software Analyst",
+      "department": "development",
+      "order": 3,
+      "mode": "specialist_pipeline",
+      "requires_budget": true,
+      "requires_sandbox": true
+    },
+    {
+      "slug": "software-developer",
+      "role": "Software Developer",
+      "department": "development",
+      "order": 4,
+      "mode": "specialist_pipeline",
+      "requires_budget": true,
+      "requires_sandbox": true
+    },
+    {
+      "slug": "qa-engineer",
+      "role": "QA Engineer",
+      "department": "development",
+      "order": 5,
+      "mode": "specialist_pipeline",
+      "requires_budget": true,
+      "requires_sandbox": true
+    }
+  ],
+  "deferred_agents": [
+    "ui-ux-designer",
+    "fatou",
+    "creative-director",
+    "scriptwriter",
+    "video-researcher",
+    "video-editor",
+    "motion-designer",
+    "thumbnail-designer",
+    "aminata",
+    "social-strategist",
+    "community-manager",
+    "copywriter",
+    "social-analyst",
+    "cheikh",
+    "lead-researcher",
+    "business-analyst",
+    "linkedin-manager",
+    "outreach-specialist"
+  ],
+  "prerequisites": [
+    "AI_MONTHLY_BUDGET_USD / AI_MONTHLY_TOKEN_LIMIT explicitly approved by CEO",
+    "Docker sandbox image nexora-runtime-sandbox:local built and seccomp allowlist verified",
+    "Dedicated egress policy defined before live Gemini calls inside Docker (currently network_mode=none)",
+    "CEO approval on mission plan checksum and selected skills",
+    "Local NexoraDoc folder and rclone remote gdrive:Documents/NexoraDoc available"
+  ]
+}

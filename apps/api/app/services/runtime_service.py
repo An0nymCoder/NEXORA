@@ -18,6 +18,7 @@ from app.database.models.user import User
 from app.modules.events.event_manager import persist_event, publish_event_to_redis
 from app.modules.phase5.access import accessible_organization_ids, assert_org_access
 from app.modules.runtime.port import AgentRuntimePort
+from app.modules.runtime.sandbox_profile import probe_host_sandbox_capabilities
 from app.modules.runtime.security import RuntimeSecurityError
 from app.modules.runtime.workspace import MissionWorkspace, MissionWorkspaceManager
 from app.repositories.audit_repository import AuditRepository
@@ -57,6 +58,10 @@ class RuntimeService:
     def get_read_only_status(self) -> RuntimeStatusResponse:
         """Return runtime availability and governance settings without invoking the LLM."""
         binary = Path(self.settings.ANTIGRAVITY_BINARY_PATH)
+        caps = probe_host_sandbox_capabilities(
+            docker_image=self.settings.RUNTIME_DOCKER_IMAGE,
+            seccomp_profile_path=self.settings.resolved_seccomp_profile_path,
+        )
         return RuntimeStatusResponse(
             configured_binary_path=str(binary),
             binary_present=binary.exists() and binary.is_file() and not binary.is_symlink(),
@@ -65,6 +70,20 @@ class RuntimeService:
             max_concurrent_sessions=self.settings.RUNTIME_MAX_CONCURRENT_SESSIONS,
             default_timeout_seconds=self.settings.RUNTIME_DEFAULT_TIMEOUT_SECONDS,
             workspaces_root=Path(self.workspaces.workspaces_root).name,
+            sandbox_mode=self.settings.RUNTIME_SANDBOX_MODE,
+            docker_image=self.settings.RUNTIME_DOCKER_IMAGE,
+            sandbox_network_mode=self.settings.RUNTIME_SANDBOX_NETWORK_MODE,
+            docker_available=bool(caps["docker_available"]),
+            sandbox_image_present=bool(caps["sandbox_image_present"]),
+            seccomp_profile_present=bool(caps["seccomp_profile_present"]),
+            cgroup_v2_available=bool(caps["cgroup_v2_available"]),
+            lot_1_agents=[
+                "awa",
+                "moussa",
+                "software-analyst",
+                "software-developer",
+                "qa-engineer",
+            ],
         )
 
     async def list_sessions(
