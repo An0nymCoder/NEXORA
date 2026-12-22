@@ -170,3 +170,30 @@ class VirtualOfficeActivityResponse(BaseModel):
     deliverables: list[dict[str, Any]] = Field(default_factory=list)
     outbox_pending_count: int = 0
     outbox_failed_count: int = 0
+
+
+class VirtualAgentMessageCreateRequest(BaseModel):
+    content: str = Field(..., min_length=1, max_length=4000)
+
+
+class VirtualAgentMessageItem(BaseModel):
+    id: uuid.UUID
+    sender_type: str
+    content: str
+    structured_payload: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+
+
+class VirtualAgentThreadResponse(BaseModel):
+    conversation_id: uuid.UUID | None = None
+    agent_id: uuid.UUID
+    agent_slug: str
+    agent_name: str
+    is_enabled: bool
+    is_executable: bool
+    llm_enabled: bool
+    runtime_enabled: bool
+    ollama_enabled: bool = False
+    ollama_model: str | None = None
+    mode: str
+    messages: list[VirtualAgentMessageItem] = Field(default_factory=list)

@@ -12,7 +12,9 @@ from app.database.session import get_db_session
 from app.modules.identity.permissions import require_permission
 from app.schemas.virtual_office import (
     VirtualAgentDetail,
+    VirtualAgentMessageCreateRequest,
     VirtualAgentRepresentation,
+    VirtualAgentThreadResponse,
     VirtualDepartmentSummary,
     VirtualMeetingRoom,
     VirtualOfficeActivityResponse,
@@ -62,6 +64,31 @@ async def virtual_office_agent_detail(
 ) -> VirtualAgentDetail:
     svc = VirtualOfficeService(session=session, settings=settings)
     return await svc.get_agent_detail(actor=current_user, agent_id=agent_id)
+
+
+@router.get("/agents/{agent_id}/messages", response_model=VirtualAgentThreadResponse)
+async def virtual_office_agent_messages(
+    agent_id: uuid.UUID,
+    current_user: Annotated[User, Depends(require_permission("communication:read"))],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> VirtualAgentThreadResponse:
+    svc = VirtualOfficeService(session=session, settings=settings)
+    return await svc.get_agent_thread(actor=current_user, agent_id=agent_id)
+
+
+@router.post("/agents/{agent_id}/messages", response_model=VirtualAgentThreadResponse)
+async def virtual_office_send_agent_message(
+    agent_id: uuid.UUID,
+    payload: VirtualAgentMessageCreateRequest,
+    current_user: Annotated[User, Depends(require_permission("communication:write"))],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> VirtualAgentThreadResponse:
+    svc = VirtualOfficeService(session=session, settings=settings)
+    return await svc.send_agent_message(
+        actor=current_user, agent_id=agent_id, content=payload.content
+    )
 
 
 @router.get("/rooms", response_model=list[VirtualMeetingRoom])

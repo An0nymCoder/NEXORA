@@ -3,19 +3,24 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlparse
 
+import httpx
 from fastapi import HTTPException, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
+from app.core.logging import redact_text
 from app.database.models.agent import Agent
 from app.database.models.collaboration import (
     AgentActivityEvent,
     AgentMessage,
     CollaborationRequest,
+    GovernanceRequest,
     TaskAssignment,
 )
+from app.database.models.conversation import Conversation, ConversationMessage
 from app.database.models.department import Department
 from app.database.models.event import EventOutbox, EventRecord
 from app.database.models.mission import Mission, MissionDeliverable
@@ -24,14 +29,18 @@ from app.database.models.plan_draft import AwaPlanDraft
 from app.database.models.runtime_session import RuntimeSession
 from app.database.models.skill import AgentSkill, Skill
 from app.database.models.user import User
+from app.modules.events.event_manager import persist_event
 from app.modules.phase5.access import (
     accessible_organization_ids,
     assert_org_access,
     get_default_organization,
 )
+from app.repositories.audit_repository import AuditRepository
 from app.schemas.virtual_office import (
     VirtualAgentDetail,
+    VirtualAgentMessageItem,
     VirtualAgentRepresentation,
+    VirtualAgentThreadResponse,
     VirtualAgentVisualState,
     VirtualDepartmentSummary,
     VirtualMeetingRoom,
@@ -967,4 +976,448 @@ class VirtualOfficeService:
             ],
             outbox_pending_count=outbox_pending,
             outbox_failed_count=outbox_failed,
+        )
+
+    async def get_agent_thread(
+        self,
+        *,
+        actor: User,
+        agent_id: uuid.UUID,
+        organization_id: uuid.UUID | None = None,
+    ) -> VirtualAgentThreadResponse:
+        org = await self._resolve_org(actor, organization_id)
+        agent = (
+            await self.session.execute(
+                select(Agent).where(Agent.id == agent_id, Agent.organization_id == org.id)
+            )
+        ).scalar_one_or_none()
+        if agent is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Agent introuvable."
+            )
+
+        conv = (
+            await self.session.execute(
+                select(Conversation)
+                .where(
+                    Conversation.organization_id == org.id,
+                    Conversation.owner_user_id == actor.id,
+                    Conversation.agent_id == agent.id,
+                )
+                .order_by(Conversation.updated_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+        messages: list[VirtualAgentMessageItem] = []
+        if conv is not None:
+            rows = (
+                await self.session.execute(
+                    select(ConversationMessage)
+                    .where(ConversationMessage.conversation_id == conv.id)
+                    .order_by(ConversationMessage.created_at.asc())
+                    .limit(100)
+                )
+            ).scalars().all()
+            messages = [
+                VirtualAgentMessageItem(
+                    id=r.id,
+                    sender_type=r.sender_type,
+                    content=r.content,
+                    structured_payload=dict(r.structured_payload or {}),
+                    created_at=r.created_at,
+                )
+                for r in rows
+            ]
+
+        ollama_on = bool(self.settings.OLLAMA_PLANNING_ENABLED)
+        return VirtualAgentThreadResponse(
+            conversation_id=conv.id if conv else None,
+            agent_id=agent.id,
+            agent_slug=agent.slug,
+            agent_name=agent.display_name,
+            is_enabled=agent.is_enabled,
+            is_executable=agent.is_executable,
+            llm_enabled=bool(self.settings.ANTIGRAVITY_PLANNING_ENABLED),
+            runtime_enabled=bool(self.settings.ANTIGRAVITY_RUNTIME_ENABLED),
+            ollama_enabled=ollama_on,
+            ollama_model=self.settings.OLLAMA_DEFAULT_MODEL if ollama_on else None,
+            mode=(
+                "ollama_discussion"
+                if ollama_on
+                else ("discussion_locked" if agent.is_enabled else "standby_phase2")
+            ),
+            messages=messages,
+        )
+
+    @staticmethod
+    def _validate_ollama_url(raw_url: str) -> str:
+        cleaned = raw_url.strip().rstrip("/")
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError(f"OLLAMA_BASE_URL invalide : '{raw_url}'.")
+        return cleaned
+
+    @staticmethod
+    def _build_agent_system_prompt(
+        *,
+        agent: Agent,
+        department_name: str,
+        active_missions: int = 0,
+        decisions_total: int = 0,
+    ) -> str:
+        resps = "; ".join(str(r) for r in (agent.responsibilities or [])[:6])
+        excls = "; ".join(str(e) for e in (agent.exclusions or [])[:5])
+        lines = [
+            f"Tu es {agent.display_name}, {agent.role_title} au sein de NEXORA "
+            f"(département : {department_name}).",
+            f"Ta mission : {agent.mission or agent.role_title}.",
+        ]
+        if resps:
+            lines.append(f"Tes responsabilités : {resps}.")
+        if excls:
+            lines.append(f"Ce que tu ne fais PAS : {excls}.")
+        if agent.slug == "awa":
+            lines.append(
+                f"État réel actuel de NEXORA : {active_missions} projet(s) actif(s), "
+                f"{decisions_total} décision(s) à valider. "
+                "Tu coordonnes 4 chefs de département : Moussa (Development), Fatou (Audiovisuel), "
+                "Aminata (Social Media) et Cheikh (Opportunities). "
+                "Quand la demande du CEO est vague (ex. 'j'ai besoin d'une application'), "
+                "pose 3 à 4 questions courtes et précises pour clarifier le besoin "
+                "et indique quel département prendra le relais."
+            )
+        elif not agent.is_enabled:
+            lines.append(
+                "Note de statut : tu es actuellement en veille (Phase 2 — pas encore activé "
+                "pour exécution), tu peux néanmoins conseiller le CEO en discussion."
+            )
+        lines.extend(
+            [
+                "Règles impératives :",
+                f"- L'utilisateur est le CEO (PDG). Parle à la 1re personne en tant que "
+                f"{agent.display_name} et adresse-toi directement au CEO (ne t'appelle jamais "
+                "toi-même par ton prénom).",
+                "- Réponds toujours en français naturel, concis, clair et structuré "
+                "(3 à 6 lignes utiles, avec des questions numérotées si le besoin est flou).",
+                "- Tu es en mode Discussion uniquement : tu ne peux exécuter aucune commande, "
+                "ni modifier aucun fichier, ni lancer aucun déploiement.",
+                "- Ne prétends jamais avoir effectué une action technique ou créé une mission.",
+            ]
+        )
+        return "\n".join(lines)
+
+    async def _call_ollama_chat(
+        self,
+        *,
+        system_prompt: str,
+        history: list[dict[str, str]],
+        user_content: str,
+    ) -> tuple[str, dict[str, Any]]:
+        model = self.settings.OLLAMA_DEFAULT_MODEL
+        try:
+            base_url = self._validate_ollama_url(self.settings.OLLAMA_BASE_URL)
+            messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+            messages.extend(history[-8:])
+            messages.append({"role": "user", "content": user_content})
+            async with httpx.AsyncClient(timeout=90.0) as client:
+                response = await client.post(
+                    f"{base_url}/api/chat",
+                    json={
+                        "model": model,
+                        "messages": messages,
+                        "stream": False,
+                        "options": {"temperature": 0.4, "num_predict": 380},
+                    },
+                )
+            response.raise_for_status()
+            payload = response.json()
+            msg_obj = payload.get("message") if isinstance(payload, dict) else None
+            text = (
+                str(msg_obj.get("content") or "").strip()
+                if isinstance(msg_obj, dict)
+                else ""
+            )
+            if not text:
+                raise ValueError("Réponse vide retournée par Ollama.")
+            total_tokens = int(payload.get("prompt_eval_count") or 0) + int(
+                payload.get("eval_count") or 0
+            )
+            return text, {
+                "channel": "virtual_office",
+                "mode": "ollama_discussion",
+                "llm_invoked": True,
+                "provider": "ollama",
+                "model": model,
+                "cost_usd": 0.0,
+                "total_tokens": total_tokens,
+            }
+        except (httpx.HTTPError, ValueError, OSError) as exc:
+            err = redact_text(str(exc))[:240]
+            fallback = (
+                "Votre message est bien enregistré, mais Ollama local est temporairement "
+                f"indisponible ({model}). Vérifiez qu'Ollama tourne puis réessayez."
+            )
+            return fallback, {
+                "channel": "virtual_office",
+                "mode": "ollama_error",
+                "llm_invoked": False,
+                "provider": "ollama",
+                "model": model,
+                "cost_usd": 0.0,
+                "error": err,
+            }
+
+    async def send_agent_message(
+        self,
+        *,
+        actor: User,
+        agent_id: uuid.UUID,
+        content: str,
+        organization_id: uuid.UUID | None = None,
+    ) -> VirtualAgentThreadResponse:
+        clean_content = content.strip()
+        if not clean_content:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Le message ne peut pas être vide.",
+            )
+
+        org = await self._resolve_org(actor, organization_id)
+        agent = (
+            await self.session.execute(
+                select(Agent).where(Agent.id == agent_id, Agent.organization_id == org.id)
+            )
+        ).scalar_one_or_none()
+        if agent is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Agent introuvable."
+            )
+        dept = (
+            await self.session.execute(
+                select(Department).where(Department.id == agent.department_id)
+            )
+        ).scalar_one_or_none()
+        department_name = dept.name if dept is not None else "NEXORA"
+
+        conv = (
+            await self.session.execute(
+                select(Conversation)
+                .where(
+                    Conversation.organization_id == org.id,
+                    Conversation.owner_user_id == actor.id,
+                    Conversation.agent_id == agent.id,
+                )
+                .order_by(Conversation.updated_at.desc())
+                .limit(1)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if conv is None:
+            conv = Conversation(
+                organization_id=org.id,
+                owner_user_id=actor.id,
+                agent_id=agent.id,
+                title=f"Discussion directe — {agent.display_name}",
+                status="active",
+                analysis_state="discussion",
+                context_summary=agent.role_title,
+            )
+            self.session.add(conv)
+            await self.session.flush()
+
+        existing_count = int(
+            (
+                await self.session.execute(
+                    select(func.count())
+                    .select_from(ConversationMessage)
+                    .where(ConversationMessage.conversation_id == conv.id)
+                )
+            ).scalar_one()
+        )
+        if existing_count >= 200:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Limite de messages atteinte sur ce fil de discussion (200).",
+            )
+
+        history_rows = list(
+            (
+                await self.session.execute(
+                    select(ConversationMessage)
+                    .where(ConversationMessage.conversation_id == conv.id)
+                    .order_by(ConversationMessage.created_at.desc())
+                    .limit(8)
+                )
+            ).scalars().all()
+        )
+        history_rows.reverse()
+        chat_history = [
+            {
+                "role": "user" if row.sender_type == "ceo" else "assistant",
+                "content": row.content,
+            }
+            for row in history_rows
+        ]
+
+        active_missions = 0
+        decisions_total = 0
+        if agent.slug == "awa":
+            active_missions = int(
+                (
+                    await self.session.execute(
+                        select(func.count())
+                        .select_from(Mission)
+                        .where(
+                            Mission.organization_id == org.id,
+                            Mission.status.notin_(["completed", "cancelled", "failed"]),
+                        )
+                    )
+                ).scalar_one()
+            )
+            pending_gov = int(
+                (
+                    await self.session.execute(
+                        select(func.count())
+                        .select_from(GovernanceRequest)
+                        .where(
+                            GovernanceRequest.organization_id == org.id,
+                            GovernanceRequest.status == "PENDING",
+                        )
+                    )
+                ).scalar_one()
+            )
+            pending_drafts = int(
+                (
+                    await self.session.execute(
+                        select(func.count())
+                        .select_from(AwaPlanDraft)
+                        .where(
+                            AwaPlanDraft.organization_id == org.id,
+                            AwaPlanDraft.status.in_(_PENDING_DRAFT_STATUSES),
+                        )
+                    )
+                ).scalar_one()
+            )
+            decisions_total = pending_gov + pending_drafts
+
+        # Commit CEO message first so no DB row lock is held during local Ollama inference.
+        conv_id = conv.id
+        org_id = org.id
+        agent_slug = agent.slug
+        agent_is_enabled = agent.is_enabled
+        agent_is_executable = agent.is_executable
+        system_prompt = self._build_agent_system_prompt(
+            agent=agent,
+            department_name=department_name,
+            active_missions=active_missions,
+            decisions_total=decisions_total,
+        )
+        ceo_msg = ConversationMessage(
+            conversation_id=conv_id,
+            sender_type="ceo",
+            sender_user_id=actor.id,
+            content=clean_content,
+            structured_payload={"channel": "virtual_office", "llm_invoked": False},
+        )
+        self.session.add(ceo_msg)
+        conv.updated_at = datetime.now(UTC)
+        await self.session.commit()
+
+        if self.settings.OLLAMA_PLANNING_ENABLED:
+            reply_text, reply_meta = await self._call_ollama_chat(
+                system_prompt=system_prompt,
+                history=chat_history,
+                user_content=clean_content,
+            )
+        elif agent_slug == "awa":
+            reply_text = (
+                f"Bien reçu, CEO. Point en direct : {active_missions} projet(s) actif(s), "
+                f"{decisions_total} décision(s) à valider.\n"
+                "Votre message est enregistré en mode Discussion "
+                "(budget IA à 0 — aucun appel LLM ni exécution lancée)."
+            )
+            reply_meta = {
+                "channel": "virtual_office",
+                "mode": "recorded_locked",
+                "llm_invoked": False,
+                "is_enabled": agent_is_enabled,
+                "is_executable": agent_is_executable,
+            }
+        elif agent_is_enabled:
+            reply_text = (
+                "Bien reçu, CEO. Votre message est enregistré dans mon fil de discussion.\n"
+                "Mode Discussion actif uniquement : l'IA et l'exécution autonome sont "
+                "verrouillées (aucun fichier modifié, aucune commande lancée)."
+            )
+            reply_meta = {
+                "channel": "virtual_office",
+                "mode": "recorded_locked",
+                "llm_invoked": False,
+                "is_enabled": agent_is_enabled,
+                "is_executable": agent_is_executable,
+            }
+        else:
+            reply_text = (
+                "Message bien enregistré dans mon fil.\n"
+                "Je suis actuellement en veille (Phase 2 — agent non activé). "
+                "Votre demande sera conservée jusqu'à mon activation."
+            )
+            reply_meta = {
+                "channel": "virtual_office",
+                "mode": "recorded_locked",
+                "llm_invoked": False,
+                "is_enabled": agent_is_enabled,
+                "is_executable": agent_is_executable,
+            }
+
+        agent_msg = ConversationMessage(
+            conversation_id=conv_id,
+            sender_type="agent",
+            sender_agent_id=agent_id,
+            content=reply_text,
+            structured_payload=reply_meta,
+        )
+        self.session.add(agent_msg)
+        fresh_conv = (
+            await self.session.execute(
+                select(Conversation).where(Conversation.id == conv_id)
+            )
+        ).scalar_one_or_none()
+        if fresh_conv is not None:
+            fresh_conv.updated_at = datetime.now(UTC)
+
+        await AuditRepository(self.session).record(
+            actor_user_id=actor.id,
+            actor_type="user",
+            action="virtual_office.agent_message_sent",
+            target_type="agent",
+            target_id=str(agent_id),
+            status="success",
+            details={
+                "organization_id": str(org_id),
+                "conversation_id": str(conv_id),
+                "agent_slug": agent_slug,
+                "llm_invoked": bool(reply_meta.get("llm_invoked", False)),
+                "provider": reply_meta.get("provider"),
+                "mode": reply_meta.get("mode"),
+            },
+        )
+        await persist_event(
+            self.session,
+            event_type="message.sent",
+            aggregate_type="conversation",
+            aggregate_id=str(conv_id),
+            organization_id=org_id,
+            actor_id=str(actor.id),
+            payload={
+                "conversation_id": str(conv_id),
+                "agent_id": str(agent_id),
+                "agent_slug": agent_slug,
+                "llm_invoked": bool(reply_meta.get("llm_invoked", False)),
+            },
+        )
+        await self.session.commit()
+        return await self.get_agent_thread(
+            actor=actor, agent_id=agent_id, organization_id=org_id
         )
