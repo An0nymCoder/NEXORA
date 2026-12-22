@@ -48,6 +48,8 @@ build/
 .turbo/
 *.tsbuildinfo
 next-env.d.ts
+apps/web/test-results/
+apps/web/playwright-report/
 npm-debug.log*
 pnpm-debug.log*
 yarn-debug.log*
