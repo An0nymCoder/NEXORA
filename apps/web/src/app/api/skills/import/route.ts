@@ -1,20 +1,10 @@
-import { NextResponse } from "next/server";
-
-import { SESSION_COOKIE_NAME } from "@/lib/env";
-import { fetchFromBackend, getSessionToken } from "@/lib/server-api";
+import { proxyToBackend } from "@/lib/bff";
 
 export async function POST(request: Request) {
-  const token = await getSessionToken();
-  if (!token) return NextResponse.json({ detail: "Non authentifié." }, { status: 401 });
-  const body = await request.json().catch(() => ({}));
-  const res = await fetchFromBackend("/skills/import", { method: "POST", token, body });
-  if (!res.ok || !res.data) {
-    const r = NextResponse.json(
-      { detail: res.detail ?? "Importation impossible." },
-      { status: res.status || 500 },
-    );
-    if (res.status === 401) r.cookies.delete(SESSION_COOKIE_NAME);
-    return r;
-  }
-  return NextResponse.json(res.data, { status: 200 });
+  return proxyToBackend({
+    request,
+    endpoint: "/skills/import",
+    method: "POST",
+    fallbackDetail: "Importation impossible.",
+  });
 }

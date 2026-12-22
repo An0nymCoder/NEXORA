@@ -11,7 +11,7 @@ export default async function SkillsPage() {
   }
   const session = await fetchFromBackend<AuthSessionResponse>("/auth/me", { token });
   if (!session.ok || !session.data) {
-    redirect("/login?next=/skills");
+    redirect("/api/auth/clear?next=/skills");
   }
   return <SkillsManagerView userEmail={session.data.user.email} />;
 }

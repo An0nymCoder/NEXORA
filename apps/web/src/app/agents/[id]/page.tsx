@@ -16,7 +16,7 @@ export default async function AgentPage({ params }: AgentPageProps) {
   }
   const session = await fetchFromBackend<AuthSessionResponse>("/auth/me", { token });
   if (!session.ok || !session.data) {
-    redirect(`/login?next=/agents/${id}`);
+    redirect(`/api/auth/clear?next=${encodeURIComponent(`/agents/${id}`)}`);
   }
   return <AgentDetailView agentId={id} userEmail={session.data.user.email} />;
 }

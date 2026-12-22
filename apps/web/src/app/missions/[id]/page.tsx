@@ -9,6 +9,6 @@ export default async function MissionDetailPage({ params }: { params: Promise<{ 
   const token = await getSessionToken();
   if (!token) redirect(`/login?next=/missions/${id}`);
   const session = await fetchFromBackend<AuthSessionResponse>("/auth/me", { token });
-  if (!session.ok || !session.data) redirect(`/login?next=/missions/${id}`);
+  if (!session.ok || !session.data) redirect(`/api/auth/clear?next=${encodeURIComponent(`/missions/${id}`)}`);
   return <MissionDetailView missionId={id} userEmail={session.data.user.email} />;
 }

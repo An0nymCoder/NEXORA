@@ -2,9 +2,10 @@
 
 import { GitBranch, RefreshCw, ShieldAlert, Workflow } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { AppShell } from "@/components/AppShell";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useNexoraEvents } from "@/hooks/useNexoraEvents";
 import { ApiError, apiRequest } from "@/lib/api-client";
 import type {
@@ -40,17 +41,33 @@ const STATUS_BADGE: Record<string, string> = {
   FAILED: "border-nexora-pink/50 bg-nexora-pink/10 text-nexora-pink",
 };
 
+const STATUS_LABEL: Record<string, string> = {
+  READY: "Prête",
+  ACTIVE: "Actif",
+  ASSIGNED: "Attribuée",
+  BLOCKED: "Bloquée",
+  PENDING_ASSIGNMENT: "À attribuer",
+  AWAITING_APPROVAL: "Validation CEO",
+  COMPLETED: "Terminé",
+  CANCELLED: "Annulée",
+  IN_PROGRESS: "En cours",
+  FAILED: "Échouée",
+};
+
 export function WorkflowsView({ userEmail }: WorkflowsViewProps) {
   const router = useRouter();
   const routerRef = useRef(router);
   routerRef.current = router;
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [list, setList] = useState<WorkflowListResponse | null>(null);
   const [detail, setDetail] = useState<WorkflowDetail | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedStepId, setSelectedStepId] = useState("");
-  const [targetStatus, setTargetStatus] = useState<string>("BLOCKED");
-  const [reason, setReason] = useState("Transition de préparation validée par le CEO.");
+  const [targetStatus, setTargetStatus] = useState<string>("READY");
+  // Audit integrity: empty reason by default!
+  const [reason, setReason] = useState("");
+  const [confirmOpen, setConfirmOpen] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -66,21 +83,27 @@ export function WorkflowsView({ userEmail }: WorkflowsViewProps) {
     setError(err instanceof ApiError ? err.message : fallback);
   }, []);
 
-  const loadList = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await apiRequest<WorkflowListResponse>("/api/workflows");
-      setList(res);
-    } catch (err) {
-      handleAuthError(err, "Impossible de charger les workflows.");
-    } finally {
-      setLoading(false);
-    }
-  }, [handleAuthError]);
+  const loadList = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      setError(null);
+      try {
+        const res = await apiRequest<WorkflowListResponse>("/api/workflows");
+        setList(res);
+      } catch (err) {
+        handleAuthError(err, "Impossible de charger les workflows.");
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [handleAuthError],
+  );
 
   useEffect(() => {
-    void loadList();
+    void loadList(false);
+    return () => {
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    };
   }, [loadList]);
 
   const loadDetail = useCallback(
@@ -106,10 +129,13 @@ export function WorkflowsView({ userEmail }: WorkflowsViewProps) {
         event.type === "mission.status_changed" ||
         event.type === "mission.cancelled"
       ) {
-        void loadList();
-        if (selectedId) {
-          void loadDetail(selectedId);
-        }
+        if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = setTimeout(() => {
+          void loadList(true);
+          if (selectedId) {
+            void loadDetail(selectedId);
+          }
+        }, 300);
       }
     },
     [loadDetail, loadList, selectedId],
@@ -120,15 +146,21 @@ export function WorkflowsView({ userEmail }: WorkflowsViewProps) {
     onEvent: handleEvent,
   });
 
-  async function handleTransition(event: FormEvent) {
-    event.preventDefault();
+  const stepById = useMemo(() => {
+    const map = new Map<string, WorkflowDetail["steps"][number]>();
+    for (const s of detail?.steps ?? []) {
+      map.set(s.id, s);
+    }
+    return map;
+  }, [detail?.steps]);
+
+  const isDestructiveTarget = targetStatus === "BLOCKED" || targetStatus === "CANCELLED";
+
+  async function executeTransition() {
+    if (!detail || !selectedStepId) return;
+    setBusy(true);
     setError(null);
     setNotice(null);
-    if (!detail || !selectedStepId) {
-      setError("Sélectionnez une étape de workflow.");
-      return;
-    }
-    setBusy(true);
     try {
       const res = await apiRequest<WorkflowStepTransitionResponse>(
         `/api/workflows/${detail.id}/steps/${selectedStepId}/transition`,
@@ -141,15 +173,37 @@ export function WorkflowsView({ userEmail }: WorkflowsViewProps) {
         },
       );
       setDetail(res.workflow);
+      setReason("");
+      setConfirmOpen(false);
       setNotice(
-        `Transition enregistrée : ${res.transition.from_status} → ${res.transition.to_status} (aucune exécution).`,
+        `Transition enregistrée : ${STATUS_LABEL[res.transition.from_status] ?? res.transition.from_status} → ${STATUS_LABEL[res.transition.to_status] ?? res.transition.to_status}.`,
       );
-      await loadList();
+      await loadList(true);
     } catch (err) {
+      setConfirmOpen(false);
       handleAuthError(err, "Transition de préparation refusée.");
     } finally {
       setBusy(false);
     }
+  }
+
+  function handleTransitionSubmit(event: FormEvent) {
+    event.preventDefault();
+    setError(null);
+    setNotice(null);
+    if (!detail || !selectedStepId) {
+      setError("Sélectionnez une étape de workflow.");
+      return;
+    }
+    if (isDestructiveTarget && reason.trim().length < 3) {
+      setError("Un motif explicite (3 caractères min.) est obligatoire pour bloquer ou annuler.");
+      return;
+    }
+    if (isDestructiveTarget) {
+      setConfirmOpen(true);
+      return;
+    }
+    void executeTransition();
   }
 
   return (
@@ -158,23 +212,21 @@ export function WorkflowsView({ userEmail }: WorkflowsViewProps) {
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <p className="font-mono text-xs uppercase tracking-[0.2em] text-nexora-cyan">
-              Phase 5 · Workflows de préparation
+              Orchestration · Workflows
             </p>
             <h1 className="mt-1 flex items-center gap-2 text-2xl font-semibold text-white">
               <Workflow className="h-5 w-5 text-nexora-violet" />
-              Workflows déterministes
+              Workflows de préparation
             </h1>
             <p className="mt-1 text-xs text-nexora-muted">
-              Enchaînements séquentiels et parallèles persistés en PostgreSQL. Seuls les états de
-              préparation sont accessibles ; IN_PROGRESS, COMPLETED et FAILED sont interdits en
-              Phase 5.
+              Enchaînements séquentiels et parallèles ordonnés par vagues avec contrôle des dépendances.
             </p>
           </div>
           <button
             type="button"
-            onClick={() => void loadList()}
+            onClick={() => void loadList(false)}
             disabled={loading || busy}
-            className="inline-flex items-center gap-2 rounded-xl border border-nexora-border bg-nexora-panel px-4 py-2 font-mono text-xs text-nexora-muted hover:text-white disabled:opacity-50"
+            className="inline-flex items-center gap-2 rounded-xl border border-nexora-border bg-nexora-panel px-4 py-2 font-mono text-xs text-nexora-muted hover:text-white disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             Actualiser
@@ -184,9 +236,7 @@ export function WorkflowsView({ userEmail }: WorkflowsViewProps) {
         <div className="flex items-start gap-2 rounded-xl border border-nexora-amber/40 bg-nexora-amber/10 px-4 py-3 text-xs text-nexora-amber">
           <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
           <p>
-            Frontière Phase 5 : une transition READY signifie « préparée pour une future exécution
-            Phase 6 », jamais « exécutée ». Toute tentative d&apos;état d&apos;exécution est
-            refusée côté backend (HTTP 409).
+            Séparation préparation / exécution : le statut « Prête » confirme que les prérequis sont satisfaits pour exécution contrôlée, jamais que la tâche a déjà été lancée.
           </p>
         </div>
 
@@ -226,7 +276,7 @@ export function WorkflowsView({ userEmail }: WorkflowsViewProps) {
                     key={item.id}
                     type="button"
                     onClick={() => void loadDetail(item.id)}
-                    className={`w-full rounded-xl border p-3 text-left transition ${
+                    className={`w-full rounded-xl border p-3 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70 ${
                       selectedId === item.id
                         ? "border-nexora-cyan bg-nexora-panelSoft"
                         : "border-nexora-border bg-nexora-bg/60 hover:border-nexora-violet/50"
@@ -239,12 +289,12 @@ export function WorkflowsView({ userEmail }: WorkflowsViewProps) {
                           STATUS_BADGE[item.status] ?? STATUS_BADGE.ACTIVE
                         }`}
                       >
-                        {item.status}
+                        {STATUS_LABEL[item.status] ?? item.status}
                       </span>
                     </div>
                     <p className="mt-1 font-mono text-[11px] text-nexora-muted">
-                      {item.step_count} étape(s) · vague {item.current_wave} · prêtes:{" "}
-                      {item.ready_steps} · bloquées: {item.blocked_steps}
+                      {item.step_count} étape(s) · vague {item.current_wave} · prêtes :{" "}
+                      {item.ready_steps} · bloquées : {item.blocked_steps}
                     </p>
                     <p className="mt-1 text-[11px] text-nexora-muted">{item.mission_title}</p>
                   </button>
@@ -264,8 +314,7 @@ export function WorkflowsView({ userEmail }: WorkflowsViewProps) {
                   <div>
                     <h3 className="text-base font-semibold text-white">{detail.name}</h3>
                     <p className="mt-1 font-mono text-[11px] text-nexora-muted">
-                      Vague courante {detail.current_wave} · {detail.step_count} étape(s) ·
-                      stratégie {detail.strategy}
+                      Vague courante {detail.current_wave} · {detail.step_count} étape(s)
                     </p>
                   </div>
                   <span
@@ -273,7 +322,7 @@ export function WorkflowsView({ userEmail }: WorkflowsViewProps) {
                       STATUS_BADGE[detail.status] ?? STATUS_BADGE.ACTIVE
                     }`}
                   >
-                    {detail.status}
+                    {STATUS_LABEL[detail.status] ?? detail.status}
                   </span>
                 </div>
 
@@ -283,50 +332,66 @@ export function WorkflowsView({ userEmail }: WorkflowsViewProps) {
                   </h4>
                   {[...detail.steps]
                     .sort((a, b) => a.wave - b.wave || a.sequence - b.sequence)
-                    .map((step) => (
-                      <div
-                        key={step.id}
-                        className={`rounded-xl border p-3 text-xs ${
-                          selectedStepId === step.id
-                            ? "border-nexora-cyan bg-nexora-panelSoft"
-                            : "border-nexora-border bg-nexora-bg/60"
-                        }`}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-semibold text-white">
-                            {step.sequence}. {step.mission_title}
-                          </span>
-                          <div className="flex items-center gap-1.5">
-                            <span className="rounded-full border border-nexora-violet/40 bg-nexora-violet/10 px-2 py-0.5 font-mono text-[10px] text-nexora-violet">
-                              Vague {step.wave}
-                              {step.is_parallel ? " · parallèle" : ""}
-                            </span>
-                            <span
-                              className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${
-                                STATUS_BADGE[step.status] ?? STATUS_BADGE.ACTIVE
-                              }`}
-                            >
-                              {step.status}
-                            </span>
-                          </div>
-                        </div>
-                        <p className="mt-1 font-mono text-[10px] text-nexora-muted">
-                          Clé {step.step_key} · agent {step.assigned_agent_slug ?? "non attribué"} ·
-                          dépendances {step.depends_on_step_ids.length}
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedStepId(step.id)}
-                          className="mt-2 rounded-lg border border-nexora-border px-2 py-0.5 font-mono text-[10px] text-nexora-muted hover:text-white"
+                    .map((step) => {
+                      const depLabels = step.depends_on_step_ids.map((depId) => {
+                        const dep = stepById.get(depId);
+                        return dep
+                          ? `${dep.sequence}. ${dep.mission_title}`
+                          : `#${depId.slice(0, 8)}`;
+                      });
+                      return (
+                        <div
+                          key={step.id}
+                          className={`rounded-xl border p-3 text-xs ${
+                            selectedStepId === step.id
+                              ? "border-nexora-cyan bg-nexora-panelSoft"
+                              : "border-nexora-border bg-nexora-bg/60"
+                          }`}
                         >
-                          Sélectionner cette étape
-                        </button>
-                      </div>
-                    ))}
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold text-white">
+                              {step.sequence}. {step.mission_title}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="rounded-full border border-nexora-violet/40 bg-nexora-violet/10 px-2 py-0.5 font-mono text-[10px] text-nexora-violet">
+                                Vague {step.wave}
+                                {step.is_parallel ? " · parallèle" : ""}
+                              </span>
+                              <span
+                                className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${
+                                  STATUS_BADGE[step.status] ?? STATUS_BADGE.ACTIVE
+                                }`}
+                              >
+                                {STATUS_LABEL[step.status] ?? step.status}
+                              </span>
+                            </div>
+                          </div>
+                          <p className="mt-1 font-mono text-[10px] text-nexora-muted">
+                            Agent : {step.assigned_agent_slug ?? "non attribué"}
+                          </p>
+                          {depLabels.length > 0 ? (
+                            <p className="mt-1 font-mono text-[10px] text-nexora-amber">
+                              Dépend de : {depLabels.join(" · ")}
+                            </p>
+                          ) : (
+                            <p className="mt-1 font-mono text-[10px] text-nexora-emerald">
+                              Aucun prérequis
+                            </p>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setSelectedStepId(step.id)}
+                            className="mt-2 rounded-lg border border-nexora-border px-2 py-0.5 font-mono text-[10px] text-nexora-muted hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
+                          >
+                            Sélectionner cette étape
+                          </button>
+                        </div>
+                      );
+                    })}
                 </div>
 
                 <form
-                  onSubmit={handleTransition}
+                  onSubmit={handleTransitionSubmit}
                   className="grid gap-2 rounded-xl border border-nexora-border bg-nexora-bg/60 p-3"
                 >
                   <p className="font-mono text-[11px] uppercase text-nexora-cyan">
@@ -337,11 +402,11 @@ export function WorkflowsView({ userEmail }: WorkflowsViewProps) {
                       aria-label="Étape du workflow"
                       value={selectedStepId}
                       onChange={(e) => setSelectedStepId(e.target.value)}
-                      className="min-w-[180px] flex-1 rounded-lg border border-nexora-border bg-nexora-bg px-2.5 py-1.5 text-xs text-white"
+                      className="min-w-[180px] flex-1 rounded-lg border border-nexora-border bg-nexora-bg px-2.5 py-1.5 text-xs text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                     >
                       {detail.steps.map((step) => (
                         <option key={step.id} value={step.id}>
-                          {step.sequence}. {step.mission_title} ({step.status})
+                          {step.sequence}. {step.mission_title} ({STATUS_LABEL[step.status] ?? step.status})
                         </option>
                       ))}
                     </select>
@@ -349,11 +414,11 @@ export function WorkflowsView({ userEmail }: WorkflowsViewProps) {
                       aria-label="Statut cible de préparation"
                       value={targetStatus}
                       onChange={(e) => setTargetStatus(e.target.value)}
-                      className="rounded-lg border border-nexora-border bg-nexora-bg px-2.5 py-1.5 text-xs text-white"
+                      className="rounded-lg border border-nexora-border bg-nexora-bg px-2.5 py-1.5 text-xs text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                     >
                       {PREPARATION_TARGETS.map((status) => (
                         <option key={status} value={status}>
-                          {status}
+                          {STATUS_LABEL[status] ?? status}
                         </option>
                       ))}
                     </select>
@@ -362,12 +427,21 @@ export function WorkflowsView({ userEmail }: WorkflowsViewProps) {
                     aria-label="Raison de la transition"
                     value={reason}
                     onChange={(e) => setReason(e.target.value)}
-                    className="w-full rounded-lg border border-nexora-border bg-nexora-bg px-2.5 py-1.5 text-xs text-white"
+                    placeholder={
+                      isDestructiveTarget
+                        ? "Motif obligatoire pour bloquer ou annuler..."
+                        : "Motif de la transition (optionnel)"
+                    }
+                    className="w-full rounded-lg border border-nexora-border bg-nexora-bg px-2.5 py-1.5 text-xs text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                   />
                   <button
                     type="submit"
                     disabled={busy || !selectedStepId}
-                    className="justify-self-start rounded-lg border border-nexora-violet bg-nexora-violet/20 px-3 py-1.5 font-mono text-xs text-white hover:bg-nexora-violet/35 disabled:opacity-50"
+                    className={`justify-self-start rounded-lg border px-3 py-1.5 font-mono text-xs disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70 ${
+                      isDestructiveTarget
+                        ? "border-nexora-pink/60 bg-nexora-pink/15 text-nexora-pink hover:bg-nexora-pink/25"
+                        : "border-nexora-violet bg-nexora-violet/20 text-white hover:bg-nexora-violet/35"
+                    }`}
                   >
                     Appliquer la transition
                   </button>
@@ -375,7 +449,7 @@ export function WorkflowsView({ userEmail }: WorkflowsViewProps) {
 
                 <div className="space-y-2">
                   <h4 className="font-mono text-[11px] uppercase tracking-wider text-nexora-muted">
-                    Historique persisté ({detail.transitions.length})
+                    Historique ({detail.transitions.length})
                   </h4>
                   <div className="max-h-[220px] space-y-1.5 overflow-y-auto pr-1">
                     {detail.transitions.map((transition) => (
@@ -384,7 +458,8 @@ export function WorkflowsView({ userEmail }: WorkflowsViewProps) {
                         className="rounded-lg border border-nexora-border bg-nexora-bg/60 px-3 py-2 font-mono text-[10px] text-nexora-muted"
                       >
                         <span className="text-nexora-text">
-                          {transition.from_status} → {transition.to_status}
+                          {STATUS_LABEL[transition.from_status] ?? transition.from_status} →{" "}
+                          {STATUS_LABEL[transition.to_status] ?? transition.to_status}
                         </span>{" "}
                         · {transition.trigger} · {transition.reason}
                       </div>
@@ -396,6 +471,21 @@ export function WorkflowsView({ userEmail }: WorkflowsViewProps) {
           </section>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmOpen}
+        title={
+          targetStatus === "CANCELLED"
+            ? "Confirmer l'annulation de cette étape"
+            : "Confirmer le blocage de cette étape"
+        }
+        description={`L'étape sélectionnée passera au statut « ${STATUS_LABEL[targetStatus] ?? targetStatus} » avec le motif : "${reason.trim()}".`}
+        confirmLabel={targetStatus === "CANCELLED" ? "Annuler l'étape" : "Bloquer l'étape"}
+        destructive
+        busy={busy}
+        onConfirm={() => void executeTransition()}
+        onCancel={() => setConfirmOpen(false)}
+      />
     </AppShell>
   );
 }

@@ -3,6 +3,7 @@
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
   Download,
   RefreshCw,
   Search,
@@ -40,12 +41,37 @@ const STATUS_BADGE: Record<string, string> = {
   DISABLED: "border-nexora-border bg-nexora-bg/80 text-nexora-muted",
 };
 
+const STATUS_LABEL: Record<string, string> = {
+  DISCOVERED: "Découvert",
+  QUARANTINED: "Quarantaine",
+  PENDING_REVIEW: "En validation",
+  APPROVED: "Approuvé",
+  REJECTED: "Rejeté",
+  DISABLED: "Désactivé",
+};
+
 const RISK_BADGE: Record<string, string> = {
   low: "border-nexora-emerald/40 bg-nexora-emerald/10 text-nexora-emerald",
   medium: "border-nexora-amber/40 bg-nexora-amber/10 text-nexora-amber",
   high: "border-nexora-pink/50 bg-nexora-pink/10 text-nexora-pink",
   critical: "border-red-500/60 bg-red-500/15 text-red-300",
 };
+
+const RISK_LABEL: Record<string, string> = {
+  low: "Faible",
+  medium: "Modéré",
+  high: "Élevé",
+  critical: "Critique",
+};
+
+const DOMAIN_OPTIONS = [
+  { value: "", label: "Tous domaines" },
+  { value: "development", label: "Développement" },
+  { value: "audiovisual", label: "Audiovisuel" },
+  { value: "social-media", label: "Réseaux sociaux" },
+  { value: "opportunities", label: "Opportunités" },
+  { value: "transverse", label: "Transverse" },
+];
 
 type PendingAction = {
   skillId: string;
@@ -58,6 +84,9 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
   const router = useRouter();
   const routerRef = useRef(router);
   routerRef.current = router;
+  const detailReqSeqRef = useRef(0);
+  const sseDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const [listData, setListData] = useState<SkillListResponse | null>(null);
   const [discovery, setDiscovery] = useState<SkillDiscoveryResponse | null>(null);
   const [selectedSkillId, setSelectedSkillId] = useState<string | null>(null);
@@ -67,7 +96,9 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
   const [domainFilter, setDomainFilter] = useState("");
   const [riskFilter, setRiskFilter] = useState("");
   const [search, setSearch] = useState("");
-  const [reasonInput, setReasonInput] = useState("Vérification statique et gouvernance CEO validée.");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  // Audit integrity: never prefill CEO decision reason!
+  const [reasonInput, setReasonInput] = useState("");
 
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -76,45 +107,63 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const loadSkills = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    const params = new URLSearchParams();
-    if (statusFilter) params.set("status", statusFilter);
-    if (domainFilter) params.set("domain", domainFilter);
-    if (riskFilter) params.set("risk_level", riskFilter);
-    if (search.trim()) params.set("search", search.trim());
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [search]);
 
+  const loadSkills = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      setError(null);
+      const params = new URLSearchParams();
+      if (statusFilter) params.set("status", statusFilter);
+      if (domainFilter) params.set("domain", domainFilter);
+      if (riskFilter) params.set("risk_level", riskFilter);
+      if (debouncedSearch.trim()) params.set("search", debouncedSearch.trim());
+
+      try {
+        const qs = params.toString();
+        const res = await apiRequest<SkillListResponse>(qs ? `/api/skills?${qs}` : "/api/skills");
+        setListData(res);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          routerRef.current.push("/login");
+          routerRef.current.refresh();
+          return;
+        }
+        setError(err instanceof ApiError ? err.message : "Erreur de chargement du catalogue.");
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [domainFilter, riskFilter, debouncedSearch, statusFilter],
+  );
+
+  const loadDetail = useCallback(async (skillId: string) => {
+    const seq = ++detailReqSeqRef.current;
     try {
-      const qs = params.toString();
-      const res = await apiRequest<SkillListResponse>(qs ? `/api/skills?${qs}` : "/api/skills");
-      setListData(res);
+      const res = await apiRequest<SkillDetailResponse>(`/api/skills/${skillId}`);
+      if (seq !== detailReqSeqRef.current) return;
+      setDetail(res);
     } catch (err) {
+      if (seq !== detailReqSeqRef.current) return;
       if (err instanceof ApiError && err.status === 401) {
         routerRef.current.push("/login");
         routerRef.current.refresh();
         return;
       }
-      setError(err instanceof ApiError ? err.message : "Erreur de chargement du catalogue skills.");
-    } finally {
-      setLoading(false);
+      setError(err instanceof ApiError ? err.message : "Impossible de charger le skill.");
     }
-  }, [domainFilter, riskFilter, search, statusFilter]);
-
-  const loadDetail = useCallback(
-    async (skillId: string) => {
-      try {
-        const res = await apiRequest<SkillDetailResponse>(`/api/skills/${skillId}`);
-        setDetail(res);
-      } catch (err) {
-        setError(err instanceof ApiError ? err.message : "Impossible de charger le skill.");
-      }
-    },
-    [],
-  );
+  }, []);
 
   useEffect(() => {
-    void loadSkills();
+    void loadSkills(false);
+    return () => {
+      if (sseDebounceRef.current) clearTimeout(sseDebounceRef.current);
+    };
   }, [loadSkills]);
 
   useEffect(() => {
@@ -126,10 +175,13 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
   const handleEvent = useCallback(
     (event: EventEnvelope) => {
       if (event.type.startsWith("skill.")) {
-        void loadSkills();
-        if (selectedSkillId && event.aggregate_id === selectedSkillId) {
-          void loadDetail(selectedSkillId);
-        }
+        if (sseDebounceRef.current) clearTimeout(sseDebounceRef.current);
+        sseDebounceRef.current = setTimeout(() => {
+          void loadSkills(true);
+          if (selectedSkillId && event.aggregate_id === selectedSkillId) {
+            void loadDetail(selectedSkillId);
+          }
+        }, 300);
       }
     },
     [loadDetail, loadSkills, selectedSkillId],
@@ -150,9 +202,14 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
       });
       setDiscovery(res);
       setNotice(
-        `${res.discovered_count} skills autorisés (_agy) découverts (exclusions respectées : ${res.excluded_patterns.join(", ")}).`,
+        `${res.discovered_count} compétence(s) autorisée(s) découverte(s) (exclusions respectées : ${res.excluded_patterns.join(", ")}).`,
       );
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        routerRef.current.push("/login");
+        routerRef.current.refresh();
+        return;
+      }
       setError(err instanceof ApiError ? err.message : "Échec de la découverte.");
     } finally {
       setBusy(false);
@@ -170,10 +227,15 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
         body: { auto_analyze: true },
       });
       setNotice(
-        `Import terminé : ${res.imported_count} importés en quarantaine/revue, ${res.updated_count} mis à jour, ${res.rejected_count} rejetés.`,
+        `Import terminé : ${res.imported_count} importée(s) en quarantaine/revue, ${res.updated_count} mise(s) à jour, ${res.rejected_count} rejetée(s).`,
       );
-      await loadSkills();
+      await loadSkills(true);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        routerRef.current.push("/login");
+        routerRef.current.refresh();
+        return;
+      }
       setError(err instanceof ApiError ? err.message : "Échec de l'importation.");
     } finally {
       setBusy(false);
@@ -190,12 +252,29 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
       });
       setDetail(updated);
       setNotice(`Analyse statique recalculée pour ${updated.skill.slug}.`);
-      await loadSkills();
+      await loadSkills(true);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        routerRef.current.push("/login");
+        routerRef.current.refresh();
+        return;
+      }
       setError(err instanceof ApiError ? err.message : "Analyse statique impossible.");
     } finally {
       setBusy(false);
     }
+  }
+
+  function requestSkillAction(action: PendingAction) {
+    setError(null);
+    if (
+      (action.action === "reject" || action.action === "disable") &&
+      reasonInput.trim().length < 3
+    ) {
+      setError("Veuillez renseigner un motif clair (3 caractères min.) avant de rejeter ou désactiver.");
+      return;
+    }
+    setPendingAction(action);
   }
 
   async function executeSkillAction() {
@@ -212,9 +291,17 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
         },
       );
       setDetail(updated);
-      setNotice(`Statut mis à jour : ${updated.skill.slug} -> ${updated.skill.status}.`);
-      await loadSkills();
+      setReasonInput("");
+      setNotice(
+        `Statut mis à jour : ${updated.skill.slug} → ${STATUS_LABEL[updated.skill.status] ?? updated.skill.status}.`,
+      );
+      await loadSkills(true);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        routerRef.current.push("/login");
+        routerRef.current.refresh();
+        return;
+      }
       setError(err instanceof ApiError ? err.message : "Transition refusée.");
     } finally {
       setPendingAction(null);
@@ -223,6 +310,9 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
   }
 
   const counts = listData?.counts_by_status ?? {};
+  const scoreBreakdown = detail?.skill.score_breakdown ?? {};
+  const staticAnalysis = detail?.static_analysis ?? {};
+  const declaredMetadataEntries = detail ? Object.entries(detail.declared_metadata ?? {}) : [];
 
   return (
     <AppShell userEmail={userEmail} sseStatus={sseStatus} onReconnectSse={reconnect}>
@@ -230,14 +320,14 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <p className="font-mono text-xs uppercase tracking-[0.2em] text-nexora-cyan">
-              Phase 4.2 · Skill Manager &amp; Quarantaine
+              Compétences &amp; Quarantaine
             </p>
             <h1 className="mt-1 flex items-center gap-2 text-2xl font-semibold text-white">
               <ShieldCheck className="h-5 w-5 text-nexora-emerald" />
-              Catalogue gouverné des Skills
+              Catalogue gouverné des compétences
             </h1>
             <p className="mt-1 text-xs text-nexora-muted">
-              Les skills sont analysés statiquement comme instructions non fiables. Aucun script n&apos;est exécuté et aucun skill n&apos;est approuvé par défaut.
+              Chaque compétence est analysée statiquement comme source non fiable. Aucun script n&apos;est exécuté et aucune approbation n&apos;est automatique.
             </p>
           </div>
 
@@ -246,16 +336,16 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
               type="button"
               disabled={busy}
               onClick={() => void handleDiscover()}
-              className="inline-flex items-center gap-2 rounded-xl border border-nexora-cyan/50 bg-nexora-panelSoft px-4 py-2 font-mono text-xs text-nexora-cyan transition hover:bg-nexora-cyan/10 disabled:opacity-50"
+              className="inline-flex items-center gap-2 rounded-xl border border-nexora-cyan/50 bg-nexora-panelSoft px-4 py-2 font-mono text-xs text-nexora-cyan transition hover:bg-nexora-cyan/10 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              Découvrir (Allowlist 77)
+              Découvrir le catalogue
             </button>
             <button
               type="button"
               disabled={busy}
               onClick={() => setConfirmImportOpen(true)}
-              className="inline-flex items-center gap-2 rounded-xl border border-nexora-violet bg-nexora-violet/20 px-4 py-2 font-mono text-xs text-white transition hover:bg-nexora-violet/35 disabled:opacity-50"
+              className="inline-flex items-center gap-2 rounded-xl border border-nexora-violet bg-nexora-violet/20 px-4 py-2 font-mono text-xs text-white transition hover:bg-nexora-violet/35 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
             >
               <Download className="h-3.5 w-3.5" />
               Importer en quarantaine
@@ -263,15 +353,15 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
           </div>
         </div>
 
-        {/* KPIs réels */}
+        {/* KPIs */}
         <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
           {[
-            { label: "Total importés", value: listData?.total ?? 0, tone: "text-white" },
+            { label: "Total importées", value: listData?.total ?? 0, tone: "text-white" },
             { label: "Quarantaine", value: counts.QUARANTINED ?? 0, tone: "text-nexora-amber" },
             { label: "En validation CEO", value: counts.PENDING_REVIEW ?? 0, tone: "text-nexora-cyan" },
-            { label: "Approuvés (CEO)", value: counts.APPROVED ?? 0, tone: "text-nexora-emerald" },
+            { label: "Approuvées (CEO)", value: counts.APPROVED ?? 0, tone: "text-nexora-emerald" },
             {
-              label: "Rejetés / Désactivés",
+              label: "Rejetées / Désactivées",
               value: (counts.REJECTED ?? 0) + (counts.DISABLED ?? 0),
               tone: "text-nexora-pink",
             },
@@ -286,13 +376,21 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
         </section>
 
         {error ? (
-          <div className="rounded-xl border border-nexora-pink/50 bg-nexora-pink/10 px-4 py-3 text-sm text-nexora-pink">
-            {error}
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-xl border border-nexora-pink/50 bg-nexora-pink/10 px-4 py-3 text-sm text-nexora-pink"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{error}</span>
           </div>
         ) : null}
         {notice ? (
-          <div className="rounded-xl border border-nexora-emerald/40 bg-nexora-emerald/10 px-4 py-3 text-sm text-nexora-emerald">
-            {notice}
+          <div
+            role="status"
+            className="flex items-center gap-2 rounded-xl border border-nexora-emerald/40 bg-nexora-emerald/10 px-4 py-3 text-sm text-nexora-emerald"
+          >
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <span>{notice}</span>
           </div>
         ) : null}
 
@@ -303,7 +401,8 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
             </p>
             <p className="mt-1 text-nexora-text">
               Source : <span className="font-mono">{discovery.external_root}</span> —{" "}
-              <strong>{discovery.discovered_count}</strong> / {discovery.allowlist_count} skills autorisés. Exclusions actives :{" "}
+              <strong>{discovery.discovered_count}</strong> / {discovery.allowlist_count}{" "}
+              compétences autorisées. Exclusions actives :{" "}
               <span className="font-mono text-nexora-muted">
                 {discovery.excluded_patterns.join(", ")}
               </span>
@@ -317,78 +416,80 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
             <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-nexora-muted" />
             <input
               type="text"
+              aria-label="Rechercher une compétence"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Rechercher un skill par slug, nom ou catégorie..."
-              className="w-full rounded-xl border border-nexora-border bg-nexora-bg pl-9 pr-3 py-2 text-xs text-white focus:border-nexora-cyan focus:outline-none"
+              placeholder="Rechercher par identifiant, nom ou catégorie..."
+              className="w-full rounded-xl border border-nexora-border bg-nexora-bg py-2 pl-9 pr-3 text-xs text-white focus:border-nexora-cyan focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
             />
           </div>
           <select
             aria-label="Filtrer par domaine"
             value={domainFilter}
             onChange={(e) => setDomainFilter(e.target.value)}
-            className="rounded-xl border border-nexora-border bg-nexora-bg px-3 py-2 text-xs text-white"
+            className="rounded-xl border border-nexora-border bg-nexora-bg px-3 py-2 text-xs text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
           >
-            <option value="">Tous domaines</option>
-            <option value="development">Development</option>
-            <option value="audiovisual">Audiovisual</option>
-            <option value="transverse">Transverse</option>
+            {DOMAIN_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
           </select>
           <select
             aria-label="Filtrer par statut"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="rounded-xl border border-nexora-border bg-nexora-bg px-3 py-2 text-xs text-white"
+            className="rounded-xl border border-nexora-border bg-nexora-bg px-3 py-2 text-xs text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
           >
             <option value="">Tous statuts</option>
-            <option value="QUARANTINED">QUARANTINED</option>
-            <option value="PENDING_REVIEW">PENDING_REVIEW</option>
-            <option value="APPROVED">APPROVED</option>
-            <option value="REJECTED">REJECTED</option>
-            <option value="DISABLED">DISABLED</option>
+            <option value="QUARANTINED">Quarantaine</option>
+            <option value="PENDING_REVIEW">En validation</option>
+            <option value="APPROVED">Approuvé</option>
+            <option value="REJECTED">Rejeté</option>
+            <option value="DISABLED">Désactivé</option>
           </select>
           <select
             aria-label="Filtrer par risque"
             value={riskFilter}
             onChange={(e) => setRiskFilter(e.target.value)}
-            className="rounded-xl border border-nexora-border bg-nexora-bg px-3 py-2 text-xs text-white"
+            className="rounded-xl border border-nexora-border bg-nexora-bg px-3 py-2 text-xs text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
           >
             <option value="">Tous risques</option>
-            <option value="low">low</option>
-            <option value="medium">medium</option>
-            <option value="high">high</option>
-            <option value="critical">critical</option>
+            <option value="low">Faible</option>
+            <option value="medium">Modéré</option>
+            <option value="high">Élevé</option>
+            <option value="critical">Critique</option>
           </select>
           <button
             type="button"
-            onClick={() => void loadSkills()}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-nexora-border px-3 py-2 font-mono text-xs text-nexora-muted hover:text-white"
+            onClick={() => void loadSkills(false)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-nexora-border px-3 py-2 font-mono text-xs text-nexora-muted hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
           >
-            <RefreshCw className="h-3.5 w-3.5" />
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             Actualiser
           </button>
         </section>
 
         <div className="grid gap-6 lg:grid-cols-[1.25fr_1fr]">
           {/* Liste */}
-          <section className="nexora-panel rounded-2xl p-4 space-y-3">
+          <section className="nexora-panel space-y-3 rounded-2xl p-4">
             <h2 className="font-mono text-xs uppercase tracking-wider text-nexora-muted">
-              Skills importés ({listData?.items.length ?? 0})
+              Compétences importées ({listData?.items.length ?? 0})
             </h2>
-            {loading ? (
+            {loading && !listData ? (
               <p className="py-8 text-center text-sm text-nexora-muted">Chargement...</p>
             ) : !listData || listData.items.length === 0 ? (
               <p className="py-8 text-center text-sm text-nexora-muted">
-                Aucun skill importé correspondant aux filtres. Lancez « Importer en quarantaine ».
+                Aucune compétence correspondant aux filtres. Lancez « Importer en quarantaine ».
               </p>
             ) : (
-              <div className="max-h-[600px] space-y-2 overflow-y-auto pr-1">
+              <div className="max-h-[680px] space-y-2 overflow-y-auto pr-1">
                 {listData.items.map((item: SkillSummary) => (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => setSelectedSkillId(item.id)}
-                    className={`w-full rounded-xl border p-3.5 text-left transition ${
+                    className={`w-full rounded-xl border p-3.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70 ${
                       selectedSkillId === item.id
                         ? "border-nexora-cyan bg-nexora-panelSoft"
                         : "border-nexora-border bg-nexora-bg/60 hover:border-nexora-violet/50"
@@ -404,14 +505,14 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
                             RISK_BADGE[item.risk_level] ?? RISK_BADGE.medium
                           }`}
                         >
-                          {item.risk_level}
+                          {RISK_LABEL[item.risk_level] ?? item.risk_level}
                         </span>
                         <span
                           className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${
                             STATUS_BADGE[item.status] ?? STATUS_BADGE.DISCOVERED
                           }`}
                         >
-                          {item.status}
+                          {STATUS_LABEL[item.status] ?? item.status}
                         </span>
                       </div>
                     </div>
@@ -423,10 +524,12 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
                       <span>Catégorie : {item.category}</span>
                       <span>Score : {item.score_total}/100</span>
                       {item.has_scripts ? (
-                        <span className="text-nexora-amber">Scripts: {item.script_files.length}</span>
+                        <span className="text-nexora-amber">
+                          Scripts : {item.script_files.length}
+                        </span>
                       ) : null}
                       {item.source_modified_detected ? (
-                        <span className="text-nexora-pink">SHA-256 modifié</span>
+                        <span className="text-nexora-pink">Empreinte modifiée</span>
                       ) : null}
                     </div>
                   </button>
@@ -436,10 +539,10 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
           </section>
 
           {/* Détail & Gouvernance CEO */}
-          <aside className="nexora-panel rounded-2xl p-5 space-y-4">
+          <aside className="nexora-panel space-y-4 rounded-2xl p-5">
             {!detail ? (
               <p className="py-12 text-center text-sm text-nexora-muted">
-                Sélectionnez un skill pour inspecter son analyse statique, son score explicable et son historique de validation.
+                Sélectionnez une compétence pour inspecter son analyse statique, son score explicable et son historique de validation.
               </p>
             ) : (
               <>
@@ -457,25 +560,25 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
                       STATUS_BADGE[detail.skill.status] ?? ""
                     }`}
                   >
-                    {detail.skill.status}
+                    {STATUS_LABEL[detail.skill.status] ?? detail.skill.status}
                   </span>
                 </div>
 
                 <div className="space-y-1 text-xs">
                   <p className="text-nexora-text">{detail.skill.description}</p>
-                  <p className="font-mono text-[11px] text-nexora-muted break-all">
-                    SHA-256 : {detail.skill.sha256_digest}
+                  <p className="break-all font-mono text-[11px] text-nexora-muted">
+                    Empreinte : {detail.skill.sha256_digest}
                   </p>
                   {detail.skill.unknown_metadata_fields.length > 0 ? (
                     <p className="font-mono text-[11px] text-nexora-amber">
-                      Champs absents de la source (non fabriqués) :{" "}
+                      Champs absents de la source :{" "}
                       {detail.skill.unknown_metadata_fields.join(", ")}
                     </p>
                   ) : null}
                 </div>
 
                 {/* Score explicable */}
-                <div className="rounded-xl border border-nexora-border bg-nexora-bg/60 p-3 text-xs space-y-1.5">
+                <div className="space-y-1.5 rounded-xl border border-nexora-border bg-nexora-bg/60 p-3 text-xs">
                   <div className="flex items-center justify-between">
                     <span className="font-mono uppercase text-nexora-cyan">Score explicable</span>
                     <span className="font-mono font-semibold text-white">
@@ -483,35 +586,36 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
                     </span>
                   </div>
                   <p className="text-nexora-text">
-                    {String(detail.skill.score_breakdown.rationale ?? "Non calculé.")}
+                    {typeof scoreBreakdown.rationale === "string" && scoreBreakdown.rationale
+                      ? scoreBreakdown.rationale
+                      : "Non calculé."}
                   </p>
                   <p className="text-[11px] text-nexora-amber">
-                    {String(
-                      detail.skill.score_breakdown.safety_disclaimer ??
-                        "Approbation humaine CEO requise.",
-                    )}
+                    {typeof scoreBreakdown.safety_disclaimer === "string" &&
+                    scoreBreakdown.safety_disclaimer
+                      ? scoreBreakdown.safety_disclaimer
+                      : "Approbation humaine CEO requise."}
                   </p>
                 </div>
 
                 {/* Analyse statique */}
-                <div className="rounded-xl border border-nexora-border bg-nexora-bg/60 p-3 text-xs space-y-2">
+                <div className="space-y-2 rounded-xl border border-nexora-border bg-nexora-bg/60 p-3 text-xs">
                   <p className="flex items-center gap-1.5 font-mono uppercase text-nexora-muted">
                     <ShieldAlert className="h-3.5 w-3.5 text-nexora-pink" />
                     Analyse statique (zéro exécution)
                   </p>
                   <p className="text-nexora-text">
-                    {String(detail.static_analysis.summary ?? "En attente d'analyse.")}
+                    {typeof staticAnalysis.summary === "string" && staticAnalysis.summary
+                      ? staticAnalysis.summary
+                      : "En attente d'analyse."}
                   </p>
-                  {Array.isArray(detail.static_analysis.findings) &&
-                  detail.static_analysis.findings.length > 0 ? (
+                  {Array.isArray(staticAnalysis.findings) && staticAnalysis.findings.length > 0 ? (
                     <ul className="space-y-1 text-[11px]">
-                      {(detail.static_analysis.findings as Array<Record<string, string>>).map(
-                        (f, idx) => (
-                          <li key={idx} className="text-nexora-amber">
-                            [{f.severity}] {f.message}
-                          </li>
-                        ),
-                      )}
+                      {(staticAnalysis.findings as Array<Record<string, string>>).map((f, idx) => (
+                        <li key={idx} className="text-nexora-amber">
+                          [{f.severity}] {f.message}
+                        </li>
+                      ))}
                     </ul>
                   ) : (
                     <p className="text-[11px] text-nexora-emerald">
@@ -520,23 +624,117 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
                   )}
                 </div>
 
+                {/* Panneaux repliables : instructions, inventaire, métadonnées, logs d'import */}
+                <div className="space-y-2">
+                  {detail.instructions_excerpt ? (
+                    <details className="group rounded-xl border border-nexora-border bg-nexora-bg/50 p-3 text-xs">
+                      <summary className="flex cursor-pointer list-none items-center justify-between font-mono text-[11px] uppercase text-nexora-muted hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70 rounded">
+                        <span>Extrait des instructions</span>
+                        <ChevronDown className="h-3.5 w-3.5 transition group-open:rotate-180" />
+                      </summary>
+                      <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap rounded-lg bg-[#0a0f1a] p-2.5 font-mono text-[11px] text-nexora-text">
+                        {detail.instructions_excerpt}
+                      </pre>
+                    </details>
+                  ) : null}
+
+                  {detail.file_inventory.length > 0 ? (
+                    <details className="group rounded-xl border border-nexora-border bg-nexora-bg/50 p-3 text-xs">
+                      <summary className="flex cursor-pointer list-none items-center justify-between font-mono text-[11px] uppercase text-nexora-muted hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70 rounded">
+                        <span>Inventaire des fichiers ({detail.file_inventory.length})</span>
+                        <ChevronDown className="h-3.5 w-3.5 transition group-open:rotate-180" />
+                      </summary>
+                      <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto font-mono text-[11px] text-nexora-text">
+                        {detail.file_inventory.map((file, idx) => (
+                          <li
+                            key={idx}
+                            className="flex items-center justify-between gap-2 rounded bg-[#0a0f1a] px-2 py-1"
+                          >
+                            <span className="truncate">
+                              {String(file.path ?? file.name ?? file.relative_path ?? `fichier-${idx + 1}`)}
+                            </span>
+                            {file.size_bytes !== undefined ? (
+                              <span className="shrink-0 text-[10px] text-nexora-muted">
+                                {Number(file.size_bytes).toLocaleString("fr-FR")} o
+                              </span>
+                            ) : null}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  ) : null}
+
+                  {declaredMetadataEntries.length > 0 ? (
+                    <details className="group rounded-xl border border-nexora-border bg-nexora-bg/50 p-3 text-xs">
+                      <summary className="flex cursor-pointer list-none items-center justify-between font-mono text-[11px] uppercase text-nexora-muted hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70 rounded">
+                        <span>Métadonnées déclarées ({declaredMetadataEntries.length})</span>
+                        <ChevronDown className="h-3.5 w-3.5 transition group-open:rotate-180" />
+                      </summary>
+                      <dl className="mt-2 max-h-40 space-y-1 overflow-y-auto font-mono text-[11px]">
+                        {declaredMetadataEntries.map(([key, val]) => (
+                          <div
+                            key={key}
+                            className="flex flex-wrap justify-between gap-2 rounded bg-[#0a0f1a] px-2 py-1"
+                          >
+                            <dt className="text-nexora-muted">{key}</dt>
+                            <dd className="break-all text-white">
+                              {typeof val === "object" ? JSON.stringify(val) : String(val)}
+                            </dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </details>
+                  ) : null}
+
+                  {detail.import_logs.length > 0 ? (
+                    <details className="group rounded-xl border border-nexora-border bg-nexora-bg/50 p-3 text-xs">
+                      <summary className="flex cursor-pointer list-none items-center justify-between font-mono text-[11px] uppercase text-nexora-muted hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70 rounded">
+                        <span>Journal d&apos;import ({detail.import_logs.length})</span>
+                        <ChevronDown className="h-3.5 w-3.5 transition group-open:rotate-180" />
+                      </summary>
+                      <ul className="mt-2 max-h-40 space-y-1.5 overflow-y-auto text-[11px]">
+                        {detail.import_logs.map((log) => (
+                          <li
+                            key={log.id}
+                            className="rounded bg-[#0a0f1a] px-2 py-1.5 font-mono"
+                          >
+                            <div className="flex justify-between gap-2 text-[10px] text-nexora-muted">
+                              <span className="text-nexora-cyan">{log.action}</span>
+                              <span>{new Date(log.created_at).toLocaleString("fr-FR")}</span>
+                            </div>
+                            <p className="mt-0.5 truncate text-[10px] text-nexora-text">
+                              {log.source_path}
+                            </p>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  ) : null}
+                </div>
+
                 {/* Décision CEO */}
                 <div className="space-y-2 border-t border-nexora-border pt-3">
-                  <label className="block font-mono text-[11px] uppercase text-nexora-muted">
-                    Motif de décision CEO / Gouvernance
+                  <label
+                    htmlFor="skill-decision-reason"
+                    className="block font-mono text-[11px] uppercase text-nexora-muted"
+                  >
+                    Motif de décision CEO (obligatoire pour rejeter / désactiver)
                   </label>
                   <input
+                    id="skill-decision-reason"
                     type="text"
+                    aria-label="Motif de décision CEO"
                     value={reasonInput}
                     onChange={(e) => setReasonInput(e.target.value)}
-                    className="w-full rounded-xl border border-nexora-border bg-nexora-bg px-3 py-2 text-xs text-white"
+                    placeholder="Précisez la justification de votre décision..."
+                    className="w-full rounded-xl border border-nexora-border bg-nexora-bg px-3 py-2 text-xs text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                   />
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void handleAnalyze(detail.skill.id)}
-                      className="inline-flex items-center gap-1 rounded-xl border border-nexora-border px-3 py-1.5 font-mono text-xs text-nexora-cyan hover:border-nexora-cyan"
+                      className="inline-flex items-center gap-1 rounded-xl border border-nexora-border px-3 py-1.5 font-mono text-xs text-nexora-cyan hover:border-nexora-cyan focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                     >
                       <AlertTriangle className="h-3.5 w-3.5" />
                       Réanalyser
@@ -547,13 +745,13 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
                         type="button"
                         disabled={busy}
                         onClick={() =>
-                          setPendingAction({
+                          requestSkillAction({
                             skillId: detail.skill.id,
                             action: "approve",
                             label: "Approuver (CEO)",
                           })
                         }
-                        className="inline-flex items-center gap-1 rounded-xl border border-nexora-emerald/60 bg-nexora-emerald/15 px-3 py-1.5 font-mono text-xs text-nexora-emerald"
+                        className="inline-flex items-center gap-1 rounded-xl border border-nexora-emerald/60 bg-nexora-emerald/15 px-3 py-1.5 font-mono text-xs text-nexora-emerald focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                       >
                         <CheckCircle2 className="h-3.5 w-3.5" />
                         Approuver (CEO)
@@ -564,14 +762,14 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
                         type="button"
                         disabled={busy}
                         onClick={() =>
-                          setPendingAction({
+                          requestSkillAction({
                             skillId: detail.skill.id,
                             action: "reject",
                             label: "Rejeter",
                             destructive: true,
                           })
                         }
-                        className="inline-flex items-center gap-1 rounded-xl border border-nexora-pink/60 bg-nexora-pink/15 px-3 py-1.5 font-mono text-xs text-nexora-pink"
+                        className="inline-flex items-center gap-1 rounded-xl border border-nexora-pink/60 bg-nexora-pink/15 px-3 py-1.5 font-mono text-xs text-nexora-pink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                       >
                         <XCircle className="h-3.5 w-3.5" />
                         Rejeter
@@ -582,14 +780,14 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
                         type="button"
                         disabled={busy}
                         onClick={() =>
-                          setPendingAction({
+                          requestSkillAction({
                             skillId: detail.skill.id,
                             action: "disable",
                             label: "Désactiver",
                             destructive: true,
                           })
                         }
-                        className="inline-flex items-center gap-1 rounded-xl border border-nexora-amber/60 px-3 py-1.5 font-mono text-xs text-nexora-amber"
+                        className="inline-flex items-center gap-1 rounded-xl border border-nexora-amber/60 px-3 py-1.5 font-mono text-xs text-nexora-amber focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                       >
                         Désactiver
                       </button>
@@ -599,13 +797,13 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
                         type="button"
                         disabled={busy}
                         onClick={() =>
-                          setPendingAction({
+                          requestSkillAction({
                             skillId: detail.skill.id,
                             action: "reactivate",
                             label: "Soumettre à réactivation",
                           })
                         }
-                        className="inline-flex items-center gap-1 rounded-xl border border-nexora-cyan/60 px-3 py-1.5 font-mono text-xs text-nexora-cyan"
+                        className="inline-flex items-center gap-1 rounded-xl border border-nexora-cyan/60 px-3 py-1.5 font-mono text-xs text-nexora-cyan focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                       >
                         Réactiver (revue)
                       </button>
@@ -626,9 +824,10 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
                       >
                         <div className="flex justify-between font-mono text-[10px] text-nexora-muted">
                           <span>
-                            {h.from_status} → {h.to_status}
+                            {STATUS_LABEL[h.from_status] ?? h.from_status} →{" "}
+                            {STATUS_LABEL[h.to_status] ?? h.to_status}
                           </span>
-                          <span>{new Date(h.created_at).toLocaleTimeString("fr-FR")}</span>
+                          <span>{new Date(h.created_at).toLocaleString("fr-FR")}</span>
                         </div>
                         <p className="text-nexora-text">{h.reason}</p>
                       </div>
@@ -643,8 +842,8 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
 
       <ConfirmDialog
         open={confirmImportOpen}
-        title="Importer les skills autorisés en quarantaine"
-        description="Seuls les 77 skills _agy de la liste blanche seront copiés en lecture seule dans la quarantaine. Aucun script ne sera exécuté et aucun skill ne sera approuvé automatiquement."
+        title="Importer les compétences autorisées en quarantaine"
+        description="Seules les compétences figurant dans la liste autorisée seront copiées en lecture seule dans la quarantaine. Aucun script ne sera exécuté et aucune approbation n'est automatique."
         confirmLabel="Lancer l'import sécurisé"
         busy={busy}
         onConfirm={() => void handleImportAll()}
@@ -654,7 +853,7 @@ export function SkillsManagerView({ userEmail }: SkillsManagerViewProps) {
       <ConfirmDialog
         open={pendingAction !== null}
         title={pendingAction ? `Confirmer : ${pendingAction.label}` : "Confirmer"}
-        description={`Action gouvernée sur le skill avec motif : "${reasonInput}". Toute transition est tracée dans skill_review_history et audit_logs.`}
+        description={`Action gouvernée sur la compétence avec motif : "${reasonInput.trim() || "Décision CEO"}". Toute décision est journalisée et conservée dans l'historique de révision.`}
         confirmLabel={pendingAction?.label ?? "Confirmer"}
         destructive={pendingAction?.destructive}
         busy={busy}

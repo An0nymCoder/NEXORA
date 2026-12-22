@@ -116,8 +116,10 @@ describe("Phase 3 Awa & Missions Frontend", () => {
 
     render(<AwaWorkspaceView userEmail="ceo@nexora.dev" />);
 
-    expect(await screen.findByText(/Simulation contrôlée Phase 3/i)).toBeInTheDocument();
-    expect(screen.getByText(/Conception et plan de production Audiovisual/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Mode rapide · Validation CEO requise/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Conception et plan de production Audiovisual/i),
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Créer et déléguer ces missions/i }));
     fireEvent.click(await screen.findByRole("button", { name: /^Créer et déléguer$/i }));
@@ -132,8 +134,22 @@ describe("Phase 3 Awa & Missions Frontend", () => {
   });
 
   it("renders MissionsView real status counters and mission list", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      const headers = { "Content-Type": "application/json" };
+      if (url.startsWith("/api/departments")) {
+        return new Response(
+          JSON.stringify([{ id: "d-1", slug: "development", name: "Development", is_operational: true }]),
+          { status: 200, headers },
+        );
+      }
+      if (url.startsWith("/api/agents")) {
+        return new Response(
+          JSON.stringify([{ id: "ag-moussa", slug: "moussa", display_name: "Moussa", department_slug: "development", is_lead: true, is_enabled: true }]),
+          { status: 200, headers },
+        );
+      }
+      return new Response(
         JSON.stringify({
           items: [
             {
@@ -183,9 +199,9 @@ describe("Phase 3 Awa & Missions Frontend", () => {
             failed: 0,
           },
         }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
-    );
+        { status: 200, headers },
+      );
+    });
 
     render(<MissionsView userEmail="ceo@nexora.dev" />);
 

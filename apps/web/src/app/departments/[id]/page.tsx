@@ -16,7 +16,7 @@ export default async function DepartmentPage({ params }: DepartmentPageProps) {
   }
   const session = await fetchFromBackend<AuthSessionResponse>("/auth/me", { token });
   if (!session.ok || !session.data) {
-    redirect(`/login?next=/departments/${id}`);
+    redirect(`/api/auth/clear?next=${encodeURIComponent(`/departments/${id}`)}`);
   }
   return <DepartmentDetailView departmentId={id} userEmail={session.data.user.email} />;
 }

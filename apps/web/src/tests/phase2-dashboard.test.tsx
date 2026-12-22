@@ -201,7 +201,7 @@ describe("Phase 2 DashboardView hierarchy and SSE", () => {
     act(() => {
       es.emit("connected", { status: "connected" });
     });
-    expect(screen.getByText("SSE Connecté")).toBeInTheDocument();
+    expect(screen.getByText("En direct")).toBeInTheDocument();
 
     const initialCalls = overviewCalls;
     act(() => {

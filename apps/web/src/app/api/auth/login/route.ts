@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { SESSION_COOKIE_NAME } from "@/lib/env";
+import { setSessionCookie } from "@/lib/bff";
 import { fetchFromBackend } from "@/lib/server-api";
 
 interface BackendLoginResponse {
@@ -11,7 +11,12 @@ interface BackendLoginResponse {
 }
 
 export async function POST(request: Request) {
-  const body = await request.json().catch(() => null);
+  let body: { email?: unknown; password?: unknown } | null = null;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ detail: "Corps JSON invalide." }, { status: 400 });
+  }
   if (!body || typeof body.email !== "string" || typeof body.password !== "string") {
     return NextResponse.json({ detail: "Email et mot de passe requis." }, { status: 400 });
   }
@@ -28,18 +33,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const isHttps =
-    request.headers.get("x-forwarded-proto") === "https" || request.url.startsWith("https://");
-
   const response = NextResponse.json({ user: res.data.user }, { status: 200 });
-  response.cookies.set({
-    name: SESSION_COOKIE_NAME,
-    value: res.data.access_token,
-    httpOnly: true,
-    sameSite: "lax",
-    secure: isHttps,
-    path: "/",
-    maxAge: res.data.expires_in,
-  });
+  setSessionCookie(response, res.data.access_token, res.data.expires_in, request);
   return response;
 }

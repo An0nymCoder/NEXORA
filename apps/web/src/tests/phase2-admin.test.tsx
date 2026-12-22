@@ -114,7 +114,8 @@ describe("Phase 2 Admin Detail Views", () => {
 
     expect(await screen.findByText(/Département opérationnel/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Supprimer le département/i }));
-    fireEvent.click(await screen.findByRole("button", { name: /Vérifier et supprimer/i }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(dialog.querySelector("button:last-of-type") as HTMLButtonElement);
 
     await waitFor(() => {
       expect(screen.getByRole("alert")).toHaveTextContent(/Suppression bloquée/i);

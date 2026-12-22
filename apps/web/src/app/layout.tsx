@@ -16,8 +16,8 @@ const fontMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: `${PUBLIC_CONFIG.appName} — Console CEO`,
-  description: "Plateforme de pilotage NEXORA — Phase 1 Fondations techniques",
+  title: `${PUBLIC_CONFIG.appName} — Quartier Général de votre Startup IA`,
+  description: "NEXORA — Quartier Général de votre Startup IA",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

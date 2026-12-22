@@ -12,7 +12,7 @@ export default async function ProfilePage() {
 
   const session = await fetchFromBackend<AuthSessionResponse>("/auth/me", { token });
   if (!session.ok || !session.data) {
-    redirect("/login?next=/profile");
+    redirect("/api/auth/clear?next=/profile");
   }
 
   return <ProfileView />;

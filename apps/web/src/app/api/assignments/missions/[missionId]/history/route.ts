@@ -1,12 +1,17 @@
-import { proxyToBackend } from "@/lib/bff";
+import { NextResponse } from "next/server";
+
+import { proxyToBackend, safePathSegment } from "@/lib/bff";
 
 export async function GET(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ missionId: string }> },
 ) {
   const { missionId } = await params;
+  const safeId = safePathSegment(missionId);
+  if (!safeId) return NextResponse.json({ detail: "Identifiant invalide." }, { status: 400 });
   return proxyToBackend({
-    endpoint: `/assignments/missions/${missionId}/history`,
+    request,
+    endpoint: `/assignments/missions/${safeId}/history`,
     fallbackDetail: "Historique d'attribution indisponible.",
   });
 }

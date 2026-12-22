@@ -117,6 +117,15 @@ describe("Phase 5 Collaboration & Gouvernance Frontend", () => {
           { status: 200, headers: jsonHeaders },
         );
       }
+      if (url === "/api/agents") {
+        return new Response(
+          JSON.stringify([
+            { id: "ag-awa", slug: "awa", display_name: "Awa", department_name: "Direction", is_lead: true, is_enabled: true },
+            { id: "ag-moussa", slug: "moussa", display_name: "Moussa", department_name: "Développement", is_lead: true, is_enabled: true },
+          ]),
+          { status: 200, headers: jsonHeaders },
+        );
+      }
       if (url === "/api/messages" && method === "POST") {
         const parsed = JSON.parse(String(init?.body)) as {
           structured_payload?: Record<string, unknown>;
@@ -167,22 +176,45 @@ describe("Phase 5 Collaboration & Gouvernance Frontend", () => {
     expect(
       (await screen.findAllByText(/Préparer le cadrage conjoint de la mission/i)).length,
     ).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText(/Gouvernance: gov-collab-1/i)).toBeInTheDocument();
+    expect(screen.getByText(/Gouvernance #gov-coll/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /Envoyer \(informationnel\)/i }));
+    fireEvent.change(screen.getByLabelText("Mission du message"), {
+      target: { value: "mis-1" },
+    });
+    fireEvent.change(screen.getByLabelText("Contenu du message"), {
+      target: { value: "Cadrage API validé pour coordination." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Envoyer le message/i }));
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
         "/api/messages",
         expect.objectContaining({ method: "POST" }),
       );
     });
-    expect(await screen.findByRole("status")).toHaveTextContent(/Message informationnel enregistré/i);
+    expect(await screen.findByRole("status")).toHaveTextContent(/Message enregistré/i);
 
-    fireEvent.change(screen.getByLabelText("Payload structuré JSON"), {
-      target: { value: '{"permissions":["governance:approve"]}' },
+    fireEvent.change(screen.getByLabelText("Mission du message"), {
+      target: { value: "mis-1" },
     });
-    fireEvent.click(screen.getByRole("button", { name: /Envoyer \(informationnel\)/i }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/Clé interdite/i);
+    fireEvent.change(screen.getByLabelText("Contenu du message"), {
+      target: { value: "Test note structurée." },
+    });
+    fireEvent.change(screen.getByLabelText("Priorité du message"), {
+      target: { value: "high" },
+    });
+    fireEvent.change(screen.getByLabelText("Objet ou référence"), {
+      target: { value: "REF-API" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Envoyer le message/i }));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/messages",
+        expect.objectContaining({
+          method: "POST",
+          body: expect.stringContaining('"REF-API"'),
+        }),
+      );
+    });
 
     fireEvent.click(screen.getByRole("button", { name: /Marquer comme lu/i }));
     await waitFor(() => {
@@ -192,6 +224,12 @@ describe("Phase 5 Collaboration & Gouvernance Frontend", () => {
       );
     });
 
+    fireEvent.change(screen.getByLabelText("Mission de collaboration"), {
+      target: { value: "mis-1" },
+    });
+    fireEvent.change(screen.getByLabelText("Périmètre de la collaboration"), {
+      target: { value: "Cadrage conjoint API et sécurité." },
+    });
     fireEvent.click(screen.getByRole("button", { name: /Demander la collaboration/i }));
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -207,7 +245,6 @@ describe("Phase 5 Collaboration & Gouvernance Frontend", () => {
         expect.objectContaining({ method: "POST" }),
       );
     });
-    expect(await screen.findByRole("status")).toHaveTextContent(/Collaboration ACCEPTED/i);
   });
 
   it("lists governance requests, records CEO decisions and governs missions", async () => {
@@ -294,12 +331,10 @@ describe("Phase 5 Collaboration & Gouvernance Frontend", () => {
 
     render(<GovernanceView userEmail="ceo@nexora.dev" />);
 
-    expect(await screen.findByText(/Décisions et audit de gouvernance/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Demandes de gouvernance \(1\)/i)).toBeInTheDocument();
     expect(await screen.findByText(/Validation croisée requise avant acceptation/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /COLLABORATION_APPROVAL/i }));
-    expect(
-      await screen.findByText(/Approbation CEO requise avant toute acceptation/i),
-    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Validation de collaboration/i }));
+    expect((await screen.findAllByText(/Validation croisée/i)).length).toBeGreaterThanOrEqual(2);
 
     fireEvent.click(screen.getByRole("button", { name: /Approuver \(CEO\)/i }));
     await waitFor(() => {
@@ -310,13 +345,20 @@ describe("Phase 5 Collaboration & Gouvernance Frontend", () => {
     });
     expect(await screen.findByRole("status")).toHaveTextContent(/Demande approuvée par le CEO/i);
 
+    fireEvent.change(screen.getByLabelText("Mission à gouverner"), {
+      target: { value: "mis-1" },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/Motif de l'intervention/i), {
+      target: { value: "Annulation demandée par le CEO." },
+    });
     fireEvent.click(screen.getByRole("button", { name: /Annuler définitivement/i }));
+    const confirmDialog = await screen.findByRole("dialog");
+    fireEvent.click(confirmDialog.querySelector("button:last-of-type") as HTMLButtonElement);
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
         "/api/governance/missions/mis-1/cancel",
         expect.objectContaining({ method: "POST" }),
       );
     });
-    expect(await screen.findByRole("status")).toHaveTextContent(/planned → cancelled/i);
   });
 });

@@ -240,11 +240,11 @@ describe("Phase 5 Supervision & Workflows Frontend", () => {
 
     render(<SupervisionView userEmail="ceo@nexora.dev" />);
 
-    expect(await screen.findByText(/Supervision déterministe/i)).toBeInTheDocument();
-    expect(await screen.findByText("configured")).toBeInTheDocument();
+    expect(await screen.findByText(/Supervision opérationnelle/i)).toBeInTheDocument();
+    expect(await screen.findByText("Moussa")).toBeInTheDocument();
 
     const orchButton = await screen.findByRole("button", {
-      name: /Mission Orchestration.*BLOCKED/i,
+      name: /Mission Orchestration.*Bloquée/i,
     });
     fireEvent.click(orchButton);
     expect(await screen.findByText("Tâche dépendante")).toBeInTheDocument();
@@ -415,8 +415,7 @@ describe("Phase 5 Supervision & Workflows Frontend", () => {
           (element.textContent ?? "").includes("parallèle"),
       ),
     ).toBeInTheDocument();
-    expect(screen.getByText(/Historique persisté \(1\)/i)).toBeInTheDocument();
-    expect(screen.getByText(/IN_PROGRESS, COMPLETED et FAILED sont interdits/i)).toBeInTheDocument();
+    expect(screen.getByText(/Historique \(1\)/i)).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Statut cible de préparation"), {
       target: { value: "ASSIGNED" },
@@ -429,6 +428,202 @@ describe("Phase 5 Supervision & Workflows Frontend", () => {
         expect.objectContaining({ method: "POST" }),
       );
     });
-    expect(await screen.findByRole("status")).toHaveTextContent(/READY → ASSIGNED/i);
+    expect(await screen.findByRole("status")).toHaveTextContent(/Prête → Attribuée/i);
+  });
+
+  it("renders recent events with labels, actors, missions, highlights critical ones and isolates foreign orgs", async () => {
+    const overview = {
+      organization_id: "org-nexora",
+      missions_total: 1,
+      missions_by_status: { planned: 1 },
+      missions_preparing: 1,
+      missions_awaiting_validation: 0,
+      missions_blocked: 0,
+      missions_ready_for_execution: 1,
+      orchestrations_total: 1,
+      orchestrations_by_status: { READY: 1 },
+      workflows_total: 1,
+      workflows_by_status: { READY: 1 },
+      active_assignments: 1,
+      enabled_leads: 5,
+      disabled_specialists: 18,
+      pending_collaborations: 0,
+      pending_governance_requests: 1,
+      recent_events: [
+        {
+          id: "ev-1",
+          sequence_id: 42,
+          type: "governance.approval_required",
+          aggregate_type: "governance_request",
+          aggregate_id: "gov-42",
+          organization_id: "org-nexora",
+          actor_id: "user-ceo-12345",
+          correlation_id: "corr-1",
+          payload: {
+            mission_id: "mis-11112222-aaaa",
+            requester_agent_slug: "moussa",
+          },
+          created_at: "2026-12-20T10:15:30Z",
+        },
+        {
+          id: "ev-2",
+          sequence_id: 43,
+          type: "task.ready",
+          aggregate_type: "orchestration_task",
+          aggregate_id: "task-43",
+          organization_id: "org-nexora",
+          actor_id: "user-ceo-12345",
+          correlation_id: "corr-2",
+          payload: {
+            mission_id: "mis-33334444-bbbb",
+            agent_slug: "fatou",
+          },
+          created_at: "2026-12-20T10:16:00Z",
+        },
+        {
+          id: "ev-foreign",
+          sequence_id: 44,
+          type: "agent.message.created",
+          aggregate_type: "agent_message",
+          aggregate_id: "msg-foreign",
+          organization_id: "org-other",
+          actor_id: "user-other",
+          correlation_id: "corr-3",
+          payload: { mission_id: "mis-foreign" },
+          created_at: "2026-12-20T10:17:00Z",
+        },
+      ],
+      counts_by_status_meta: {},
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/api/supervision/overview") {
+          return new Response(JSON.stringify(overview), { status: 200, headers: jsonHeaders });
+        }
+        if (url === "/api/supervision/agents") {
+          return new Response(
+            JSON.stringify({
+              active_leads: [],
+              disabled_specialists_count: 18,
+              disabled_specialists_enabled_count: 0,
+              note: "18 spécialistes désactivés.",
+            }),
+            { status: 200, headers: jsonHeaders },
+          );
+        }
+        if (url === "/api/orchestrations") {
+          return new Response(
+            JSON.stringify({ items: [], total: 0, page: 1, page_size: 25 }),
+            { status: 200, headers: jsonHeaders },
+          );
+        }
+        if (url === "/api/assignments") {
+          return new Response(
+            JSON.stringify({ items: [], total: 0, page: 1, page_size: 25 }),
+            { status: 200, headers: jsonHeaders },
+          );
+        }
+        if (url === "/api/missions") {
+          return new Response(
+            JSON.stringify({ items: [], total: 0, counts_by_status: {} }),
+            { status: 200, headers: jsonHeaders },
+          );
+        }
+        return new Response("{}", { status: 404 });
+      }),
+    );
+
+    render(<SupervisionView userEmail="ceo@nexora.dev" />);
+
+    expect(await screen.findByText(/Événements récents \(2\)/i)).toBeInTheDocument();
+    expect(screen.getByText("Approbation CEO requise")).toBeInTheDocument();
+    expect(screen.getByLabelText("Événement important")).toBeInTheDocument();
+    expect(screen.getByText("Tâche prête")).toBeInTheDocument();
+    expect(screen.getByText(/Acteur : moussa/i)).toBeInTheDocument();
+    expect(screen.getByText(/Acteur : fatou/i)).toBeInTheDocument();
+    expect(screen.getByText(/Mission : mis-1111/i)).toBeInTheDocument();
+    expect(screen.queryByText("agent.message.created")).not.toBeInTheDocument();
+    expect(screen.queryByText(/mis-fore/i)).not.toBeInTheDocument();
+  });
+
+  it("shows empty and error states for recent events", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/api/supervision/overview") {
+          return new Response(
+            JSON.stringify({
+              organization_id: "org-nexora",
+              missions_total: 0,
+              missions_by_status: {},
+              missions_preparing: 0,
+              missions_awaiting_validation: 0,
+              missions_blocked: 0,
+              missions_ready_for_execution: 0,
+              orchestrations_total: 0,
+              orchestrations_by_status: {},
+              workflows_total: 0,
+              workflows_by_status: {},
+              active_assignments: 0,
+              enabled_leads: 5,
+              disabled_specialists: 18,
+              pending_collaborations: 0,
+              pending_governance_requests: 0,
+              recent_events: [],
+              counts_by_status_meta: {},
+            }),
+            { status: 200, headers: jsonHeaders },
+          );
+        }
+        if (url === "/api/supervision/agents") {
+          return new Response(
+            JSON.stringify({
+              active_leads: [],
+              disabled_specialists_count: 18,
+              disabled_specialists_enabled_count: 0,
+              note: "18 spécialistes désactivés.",
+            }),
+            { status: 200, headers: jsonHeaders },
+          );
+        }
+        if (url === "/api/orchestrations" || url === "/api/assignments") {
+          return new Response(
+            JSON.stringify({ items: [], total: 0, page: 1, page_size: 25 }),
+            { status: 200, headers: jsonHeaders },
+          );
+        }
+        if (url === "/api/missions") {
+          return new Response(
+            JSON.stringify({ items: [], total: 0, counts_by_status: {} }),
+            { status: 200, headers: jsonHeaders },
+          );
+        }
+        return new Response("{}", { status: 404 });
+      }),
+    );
+
+    const { unmount } = render(<SupervisionView userEmail="ceo@nexora.dev" />);
+    expect(
+      await screen.findByText(/Aucun événement récent enregistré pour cette organisation/i),
+    ).toBeInTheDocument();
+    unmount();
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ detail: "Accès refusé." }), {
+          status: 403,
+          headers: jsonHeaders,
+        }),
+      ),
+    );
+    render(<SupervisionView userEmail="member@nexora.dev" />);
+    expect(
+      await screen.findByText(/Impossible de charger les événements récents/i),
+    ).toBeInTheDocument();
   });
 });

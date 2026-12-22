@@ -11,7 +11,7 @@ export default async function AwaPlansPage() {
   }
   const session = await fetchFromBackend<AuthSessionResponse>("/auth/me", { token });
   if (!session.ok || !session.data) {
-    redirect("/login?next=/awa/plans");
+    redirect("/api/auth/clear?next=/awa/plans");
   }
   return <AwaPlannerView userEmail={session.data.user.email} />;
 }

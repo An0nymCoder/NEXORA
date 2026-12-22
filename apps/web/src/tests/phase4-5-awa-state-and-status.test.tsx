@@ -113,7 +113,7 @@ const detail = (id: string, drafts: ReturnType<typeof baseDraft>[]) => () =>
 
 async function openConversationMode() {
   render(<AwaPlannerView userEmail="ceo@nexora.dev" />);
-  fireEvent.click(await screen.findByRole("button", { name: /Conversation LLM multi-tours/i }));
+  fireEvent.click(await screen.findByRole("button", { name: /Dialogue guidé/i }));
 }
 
 describe("Phase 4.5 — AUD-07 selected draft state across conversations", () => {
@@ -197,7 +197,7 @@ describe("Phase 4.5 — AUD-07 selected draft state across conversations", () =>
     fireEvent.change(screen.getByLabelText("Titre de la conversation Awa"), {
       target: { value: "Nouvelle conv" },
     });
-    fireEvent.click(screen.getByRole("button", { name: /Démarrer la conversation LLM/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Démarrer le dialogue guidé/i }));
     await waitFor(() => {
       expect(screen.queryByRole("heading", { name: "Brouillon A" })).not.toBeInTheDocument();
     });
@@ -228,11 +228,11 @@ describe("Phase 4.5 — AUD-08 Awa status banner", () => {
     render(<AwaPlannerView userEmail="ceo@nexora.dev" />);
     const banner = await screen.findByTestId("awa-llm-status");
     expect(banner).toHaveTextContent("antigravity · gemini-4-hydrogen-low · effort low");
-    expect(banner).toHaveTextContent("LLM désactivé");
+    expect(banner).toHaveTextContent("Désactivé");
     expect(banner).toHaveTextContent(/350 tok\/mois \/ 100\s?000/);
     expect(banner).toHaveTextContent("coût indisponible");
     expect(banner).not.toHaveTextContent(/0[.,]0+ USD/);
-    expect(banner).toHaveTextContent("budget USD non défini");
+    expect(banner).toHaveTextContent("budget non défini");
     expect(banner).toHaveTextContent("limite de tokens");
   });
 

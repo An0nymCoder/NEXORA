@@ -12,7 +12,7 @@ export default async function DashboardPage() {
 
   const session = await fetchFromBackend<AuthSessionResponse>("/auth/me", { token });
   if (!session.ok || !session.data) {
-    redirect("/login?next=/dashboard");
+    redirect("/api/auth/clear?next=/dashboard");
   }
 
   return <DashboardView userEmail={session.data.user.email} />;

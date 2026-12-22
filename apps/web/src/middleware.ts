@@ -5,6 +5,7 @@ import { SESSION_COOKIE_NAME } from "@/lib/env";
 
 const PROTECTED_PREFIXES = [
   "/dashboard",
+  "/virtual-hq",
   "/profile",
   "/organization",
   "/departments",
@@ -12,22 +13,27 @@ const PROTECTED_PREFIXES = [
   "/audit",
   "/awa",
   "/missions",
+  "/execution",
+  "/finops",
   "/supervision",
   "/collaboration",
   "/workflows",
   "/governance",
   "/skills",
-];
+] as const;
+
+function isProtectedPath(pathname: string): boolean {
+  return (
+    pathname === "/" ||
+    PROTECTED_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))
+  );
+}
 
 export function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const hasSession = Boolean(request.cookies.get(SESSION_COOKIE_NAME)?.value?.trim());
 
-  const isProtected =
-    pathname === "/" ||
-    PROTECTED_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
-
-  if (isProtected && !hasSession) {
+  if (isProtectedPath(pathname) && !hasSession) {
     const loginUrl = new URL("/login", request.url);
     if (pathname !== "/") {
       loginUrl.searchParams.set("next", pathname);
@@ -35,10 +41,9 @@ export function middleware(request: NextRequest) {
     return NextResponse.redirect(loginUrl);
   }
 
-  if (pathname === "/login" && hasSession) {
-    return NextResponse.redirect(new URL("/dashboard", request.url));
-  }
-
+  // Do NOT blindly redirect /login -> /dashboard purely on a non-empty cookie.
+  // src/app/login/page.tsx validates the session against /auth/me before redirecting,
+  // avoiding ERR_TOO_MANY_REDIRECTS when a stale or revoked cookie is present.
   return NextResponse.next();
 }
 
@@ -47,6 +52,7 @@ export const config = {
     "/",
     "/login",
     "/dashboard/:path*",
+    "/virtual-hq/:path*",
     "/profile/:path*",
     "/organization/:path*",
     "/departments/:path*",
@@ -54,6 +60,8 @@ export const config = {
     "/audit/:path*",
     "/awa/:path*",
     "/missions/:path*",
+    "/execution/:path*",
+    "/finops/:path*",
     "/supervision/:path*",
     "/collaboration/:path*",
     "/workflows/:path*",

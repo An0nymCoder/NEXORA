@@ -127,10 +127,10 @@ describe("Phase 4.2 Skill Manager Frontend", () => {
     render(<SkillsManagerView userEmail="ceo@nexora.dev" />);
 
     expect(await screen.findByText("WebDev_API_agy")).toBeInTheDocument();
-    expect(screen.getAllByText("PENDING_REVIEW").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("En validation").length).toBeGreaterThanOrEqual(2);
 
-    fireEvent.click(screen.getByRole("button", { name: /Découvrir \(Allowlist 77\)/i }));
-    expect(await screen.findByText(/77 skills autorisés \(_agy\) découverts/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Découvrir le catalogue/i }));
+    expect(await screen.findByText(/77 compétence\(s\) autorisée\(s\) découverte\(s\)/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByText("WebDev_API_agy"));
     expect(await screen.findByText(/82 \/ 100/)).toBeInTheDocument();

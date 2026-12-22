@@ -271,6 +271,9 @@ describe("Phase 4.3 Awa Planning Frontend", () => {
       await screen.findByText(/Quel livrable concret souhaitez-vous obtenir en priorité/i),
     ).toBeInTheDocument();
 
+    fireEvent.change(screen.getByLabelText(/Motif de décision CEO/i), {
+      target: { value: "Doublon — demande à reformuler." },
+    });
     fireEvent.click(screen.getByRole("button", { name: /Classer \/ Refuser/i }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.click(within(dialog).getByRole("button", { name: /Confirmer le refus CEO/i }));

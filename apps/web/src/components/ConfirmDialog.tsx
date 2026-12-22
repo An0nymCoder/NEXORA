@@ -1,6 +1,7 @@
 "use client";
 
 import { AlertTriangle } from "lucide-react";
+import { useEffect, useId, useRef } from "react";
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -25,19 +26,53 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
+  const titleId = useId();
+  const descriptionId = useId();
+  const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    cancelButtonRef.current?.focus();
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape" && !busy) {
+        event.preventDefault();
+        onCancel();
+      }
+    }
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      if (previousFocusRef.current && typeof previousFocusRef.current.focus === "function") {
+        previousFocusRef.current.focus();
+      }
+    };
+  }, [open, busy, onCancel]);
+
   if (!open) return null;
 
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-labelledby="confirm-dialog-title"
+      aria-labelledby={titleId}
+      aria-describedby={descriptionId}
+      onClick={(event) => {
+        if (event.target === event.currentTarget && !busy) {
+          onCancel();
+        }
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
     >
       <div className="nexora-panel w-full max-w-md rounded-2xl p-6 shadow-2xl">
         <div className="flex items-start gap-3">
           <div
-            className={`mt-0.5 rounded-xl border p-2 ${
+            className={`mt-0.5 shrink-0 rounded-xl border p-2 ${
               destructive
                 ? "border-nexora-pink/50 bg-nexora-pink/15 text-nexora-pink"
                 : "border-nexora-amber/50 bg-nexora-amber/15 text-nexora-amber"
@@ -45,16 +80,19 @@ export function ConfirmDialog({
           >
             <AlertTriangle className="h-5 w-5" />
           </div>
-          <div>
-            <h2 id="confirm-dialog-title" className="text-lg font-semibold text-white">
+          <div className="min-w-0">
+            <h2 id={titleId} className="text-lg font-semibold text-white">
               {title}
             </h2>
-            <p className="mt-1.5 text-sm text-nexora-muted">{description}</p>
+            <p id={descriptionId} className="mt-1.5 text-sm text-nexora-muted">
+              {description}
+            </p>
           </div>
         </div>
 
         <div className="mt-6 flex justify-end gap-2.5">
           <button
+            ref={cancelButtonRef}
             type="button"
             onClick={onCancel}
             disabled={busy}

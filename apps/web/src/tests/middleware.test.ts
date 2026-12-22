@@ -47,12 +47,12 @@ describe("Private route protection middleware", () => {
     expect(res.headers.get("location")).toBeNull();
   });
 
-  it("redirects authenticated /login requests to /dashboard", () => {
+  it("allows /login even when a cookie is present so SSR validates the session without looping", () => {
     const req = new NextRequest("http://localhost:3200/login", {
       headers: { cookie: `${SESSION_COOKIE_NAME}=sample-jwt-token` },
     });
     const res = middleware(req);
-    expect(res.status).toBe(307);
-    expect(res.headers.get("location")).toBe("http://localhost:3200/dashboard");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("location")).toBeNull();
   });
 });

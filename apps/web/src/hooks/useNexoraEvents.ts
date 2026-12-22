@@ -33,17 +33,67 @@ const TRACKED_EVENTS: NexoraEventType[] = [
   "awa.draft_approved",
   "awa.draft_rejected",
   "awa.conversation_turn",
+  "mission.cancelled",
+  "orchestration.created",
+  "orchestration.updated",
+  "task.assigned",
+  "task.reassigned",
+  "task.ready",
+  "task.blocked",
+  "collaboration.requested",
+  "collaboration.accepted",
+  "collaboration.rejected",
+  "agent.message.created",
+  "workflow.created",
+  "workflow.transitioned",
+  "workflow.blocked",
+  "governance.approval_required",
+  "governance.approved",
+  "governance.rejected",
 ];
 
 const MAX_RECONNECT_ATTEMPTS = 5;
 
+/** Compute bounded exponential backoff with subtractive jitter (prevents thundering herd). */
+function computeBackoffDelayMs(attempt: number): number {
+  const baseDelay = Math.min(15000, 1000 * 2 ** Math.max(0, attempt - 1));
+  const jitterWindow = Math.min(250, Math.floor(baseDelay * 0.2));
+  const jitter = Math.floor(Math.random() * (jitterWindow + 1));
+  return Math.max(250, baseDelay - jitter);
+}
+
+/** Optional debounce helper for refresh callbacks triggered by rapid event bursts. */
+export function debounceEventCallback(fn: () => void, waitMs = 250): {
+  trigger: () => void;
+  cancel: () => void;
+} {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  return {
+    trigger() {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        fn();
+      }, waitMs);
+    },
+    cancel() {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    },
+  };
+}
+
 interface UseNexoraEventsOptions {
   enabled?: boolean;
   onEvent?: (event: EventEnvelope) => void;
+  /** Optional debounce window (ms) before delivering burst events via onEvent. */
+  debounceMs?: number;
 }
 
 export function useNexoraEvents(options: UseNexoraEventsOptions = {}) {
-  const { enabled = true, onEvent } = options;
+  const { enabled = true, onEvent, debounceMs = 0 } = options;
   const [status, setStatus] = useState<SseConnectionState>(
     enabled ? "reconnecting" : "disconnected",
   );
@@ -51,18 +101,25 @@ export function useNexoraEvents(options: UseNexoraEventsOptions = {}) {
 
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
+  const debounceMsRef = useRef(debounceMs);
+  debounceMsRef.current = debounceMs;
 
   const seenSequencesRef = useRef<Set<number>>(new Set());
   const lastSeqRef = useRef<number>(0);
   const attemptsRef = useRef<number>(0);
   const esRef = useRef<EventSource | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const unmountedRef = useRef<boolean>(false);
 
   const cleanup = useCallback(() => {
     if (timerRef.current) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
+    }
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
     }
     if (esRef.current) {
       esRef.current.close();
@@ -109,8 +166,7 @@ export function useNexoraEvents(options: UseNexoraEventsOptions = {}) {
           return;
         }
 
-        if (eventType === "system.health_changed" && !("sequence_id" in parsed)) {
-          setStatus("reconnecting");
+        if (!parsed || typeof parsed !== "object") {
           return;
         }
 
@@ -129,7 +185,21 @@ export function useNexoraEvents(options: UseNexoraEventsOptions = {}) {
           setLastSequenceId(lastSeqRef.current);
         }
 
-        onEventRef.current?.(parsed);
+        const waitMs = debounceMsRef.current;
+        if (waitMs > 0) {
+          const latestEvent = parsed;
+          if (debounceTimerRef.current) {
+            clearTimeout(debounceTimerRef.current);
+          }
+          debounceTimerRef.current = setTimeout(() => {
+            debounceTimerRef.current = null;
+            if (!unmountedRef.current) {
+              onEventRef.current?.(latestEvent);
+            }
+          }, waitMs);
+        } else {
+          onEventRef.current?.(parsed);
+        }
       });
     }
 
@@ -145,7 +215,7 @@ export function useNexoraEvents(options: UseNexoraEventsOptions = {}) {
       }
 
       setStatus("reconnecting");
-      const delayMs = Math.min(15000, 1000 * 2 ** (attemptsRef.current - 1));
+      const delayMs = computeBackoffDelayMs(attemptsRef.current);
       timerRef.current = setTimeout(() => {
         if (!unmountedRef.current) {
           connect();
@@ -161,8 +231,42 @@ export function useNexoraEvents(options: UseNexoraEventsOptions = {}) {
     } else {
       setStatus("disconnected");
     }
+
+    function handleOnline() {
+      if (enabled && !unmountedRef.current && !esRef.current) {
+        attemptsRef.current = 0;
+        connect();
+      }
+    }
+
+    function handleVisibilityChange() {
+      if (
+        enabled &&
+        !unmountedRef.current &&
+        typeof document !== "undefined" &&
+        document.visibilityState === "visible" &&
+        !esRef.current
+      ) {
+        attemptsRef.current = 0;
+        connect();
+      }
+    }
+
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", handleOnline);
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
+
     return () => {
       unmountedRef.current = true;
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", handleOnline);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+      }
       cleanup();
     };
   }, [cleanup, connect, enabled]);

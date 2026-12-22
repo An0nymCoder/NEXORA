@@ -11,7 +11,7 @@ export default async function OrganizationPage() {
   }
   const session = await fetchFromBackend<AuthSessionResponse>("/auth/me", { token });
   if (!session.ok || !session.data) {
-    redirect("/login?next=/organization");
+    redirect("/api/auth/clear?next=/organization");
   }
   return <OrganizationAdminView userEmail={session.data.user.email} />;
 }

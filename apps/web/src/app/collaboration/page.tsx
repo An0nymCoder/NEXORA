@@ -8,6 +8,6 @@ export default async function CollaborationPage() {
   const token = await getSessionToken();
   if (!token) redirect("/login?next=/collaboration");
   const session = await fetchFromBackend<AuthSessionResponse>("/auth/me", { token });
-  if (!session.ok || !session.data) redirect("/login?next=/collaboration");
+  if (!session.ok || !session.data) redirect("/api/auth/clear?next=/collaboration");
   return <CollaborationView userEmail={session.data.user.email} />;
 }

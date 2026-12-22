@@ -275,18 +275,18 @@ describe("Phase 4.4 Awa Conversational LLM Frontend", () => {
     render(<AwaPlannerView userEmail="ceo@nexora.dev" />);
 
     expect(await screen.findByText(/antigravity · gemini-4-hydrogen-low/i)).toBeInTheDocument();
-    expect(await screen.findByText(/Runtime : agy prêt · verrouillé/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Moteur : prêt · verrouillé/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /Conversation LLM multi-tours/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Dialogue guidé/i }));
 
     // Start new conversation (Turn 1) -> displays clarification question & quick answer button
     fireEvent.change(screen.getByLabelText("Titre de la conversation Awa"), {
       target: { value: "Plateforme SaaS NEXORA" },
     });
-    fireEvent.change(screen.getByLabelText("Message initial pour Awa LLM"), {
+    fireEvent.change(screen.getByLabelText("Message initial pour Awa"), {
       target: { value: "Lancer une plateforme SaaS" },
     });
-    fireEvent.click(screen.getByRole("button", { name: /Démarrer la conversation LLM/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Démarrer le dialogue guidé/i }));
 
     expect((await screen.findAllByText(/Quelle stack API privilégier/i)).length).toBeGreaterThanOrEqual(1);
     fireEvent.click(screen.getByRole("button", { name: /Répondre à cette question/i }));

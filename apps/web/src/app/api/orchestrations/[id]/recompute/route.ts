@@ -1,9 +1,14 @@
-import { proxyToBackend } from "@/lib/bff";
+import { NextResponse } from "next/server";
 
-export async function POST(_request: Request, { params }: { params: Promise<{ id: string }> }) {
+import { proxyToBackend, safePathSegment } from "@/lib/bff";
+
+export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  const safeId = safePathSegment(id);
+  if (!safeId) return NextResponse.json({ detail: "Identifiant invalide." }, { status: 400 });
   return proxyToBackend({
-    endpoint: `/orchestrations/${id}/recompute`,
+    request,
+    endpoint: `/orchestrations/${safeId}/recompute`,
     method: "POST",
     body: {},
     fallbackDetail: "Recalcul d'orchestration impossible.",

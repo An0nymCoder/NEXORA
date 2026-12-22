@@ -3,7 +3,7 @@
 import { ArrowLeft, CheckCircle2, Lock, Save, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import { AppShell } from "@/components/AppShell";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -14,6 +14,27 @@ import type { DepartmentDetailResponse, EventEnvelope } from "@/lib/types";
 interface DepartmentDetailViewProps {
   departmentId: string;
   userEmail: string;
+}
+
+const AGENT_STATUS_LABELS: Record<string, string> = {
+  available: "Disponible",
+  active: "Actif",
+  ready: "Prêt",
+  idle: "En veille",
+  busy: "Occupé",
+  working: "En mission",
+  planning: "Planification",
+  collaborating: "En collaboration",
+  waiting: "En attente",
+  paused: "En pause",
+  offline: "Hors ligne",
+  disabled: "En réserve",
+  planned: "Planifié",
+};
+
+function formatAgentStatus(status: string, isEnabled: boolean): string {
+  if (!isEnabled) return "En réserve";
+  return AGENT_STATUS_LABELS[status.toLowerCase()] ?? status;
 }
 
 export function DepartmentDetailView({ departmentId, userEmail }: DepartmentDetailViewProps) {
@@ -29,29 +50,37 @@ export function DepartmentDetailView({ departmentId, userEmail }: DepartmentDeta
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const loadDetail = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await apiRequest<DepartmentDetailResponse>(`/api/departments/${departmentId}`);
-      setDetail(data);
-      setName(data.department.name);
-      setMission(data.department.mission);
-      setColorHex(data.department.color_hex);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        router.push("/login");
-        router.refresh();
-        return;
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const loadDetail = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      setError(null);
+      try {
+        const data = await apiRequest<DepartmentDetailResponse>(`/api/departments/${departmentId}`);
+        setDetail(data);
+        setName(data.department.name);
+        setMission(data.department.mission);
+        setColorHex(data.department.color_hex);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          router.push("/login");
+          router.refresh();
+          return;
+        }
+        setError(err instanceof ApiError ? err.message : "Impossible de charger ce département.");
+      } finally {
+        if (!silent) setLoading(false);
       }
-      setError(err instanceof ApiError ? err.message : "Impossible de charger ce département.");
-    } finally {
-      setLoading(false);
-    }
-  }, [departmentId, router]);
+    },
+    [departmentId, router],
+  );
 
   useEffect(() => {
-    void loadDetail();
+    void loadDetail(false);
+    return () => {
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    };
   }, [loadDetail]);
 
   const handleEvent = useCallback(
@@ -60,7 +89,10 @@ export function DepartmentDetailView({ departmentId, userEmail }: DepartmentDeta
         (event.type === "department.updated" && event.aggregate_id === departmentId) ||
         event.type === "agent.updated"
       ) {
-        void loadDetail();
+        if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = setTimeout(() => {
+          void loadDetail(true);
+        }, 300);
       }
     },
     [departmentId, loadDetail],
@@ -111,6 +143,11 @@ export function DepartmentDetailView({ departmentId, userEmail }: DepartmentDeta
       setNotice("Département mis à jour, audité et diffusé en temps réel.");
     } catch (err) {
       setConfirmAction(null);
+      if (err instanceof ApiError && err.status === 401) {
+        router.push("/login");
+        router.refresh();
+        return;
+      }
       setError(err instanceof ApiError ? err.message : "Échec de la mise à jour.");
     } finally {
       setSaving(false);
@@ -128,11 +165,29 @@ export function DepartmentDetailView({ departmentId, userEmail }: DepartmentDeta
       router.refresh();
     } catch (err) {
       setConfirmAction(null);
+      if (err instanceof ApiError && err.status === 401) {
+        router.push("/login");
+        router.refresh();
+        return;
+      }
       setError(err instanceof ApiError ? err.message : "Suppression refusée.");
     } finally {
       setDeleting(false);
     }
   }
+
+  const deleteBlocked = Boolean(
+    detail && (!detail.department.is_operational || detail.agents.length > 0),
+  );
+  const deleteBlockedReason = !detail
+    ? ""
+    : !detail.department.is_operational
+      ? "La direction transversale est protégée et ne peut pas être supprimée."
+      : detail.agents.length > 0
+        ? `Suppression impossible : ${detail.agents.length} agent(s) sont encore rattaché(s) à ce département.`
+        : "Supprimer ce département";
+
+  const pickerValue = /^#[0-9a-fA-F]{6}$/.test(colorHex.trim()) ? colorHex.trim() : "#4fd1ff";
 
   return (
     <AppShell userEmail={userEmail} sseStatus={sseStatus} onReconnectSse={reconnect}>
@@ -140,10 +195,10 @@ export function DepartmentDetailView({ departmentId, userEmail }: DepartmentDeta
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <Link
-              href="/dashboard"
-              className="inline-flex items-center gap-1.5 font-mono text-xs text-nexora-muted hover:text-white"
+              href="/organization"
+              className="inline-flex items-center gap-1.5 font-mono text-xs text-nexora-muted hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
             >
-              <ArrowLeft className="h-3.5 w-3.5" /> Retour au dashboard
+              <ArrowLeft className="h-3.5 w-3.5" /> Retour à l&apos;organisation
             </Link>
             <h1 className="mt-2 text-2xl font-semibold text-white">
               {detail?.department.name ?? "Département"}
@@ -166,13 +221,19 @@ export function DepartmentDetailView({ departmentId, userEmail }: DepartmentDeta
         </div>
 
         {error ? (
-          <div role="alert" className="rounded-2xl border border-nexora-pink/50 bg-nexora-pink/10 p-4 text-sm text-nexora-pink">
+          <div
+            role="alert"
+            className="rounded-2xl border border-nexora-pink/50 bg-nexora-pink/10 p-4 text-sm text-nexora-pink"
+          >
             {error}
           </div>
         ) : null}
 
         {notice ? (
-          <div role="status" className="flex items-center gap-2 rounded-2xl border border-nexora-emerald/50 bg-nexora-emerald/10 p-4 text-sm text-nexora-emerald">
+          <div
+            role="status"
+            className="flex items-center gap-2 rounded-2xl border border-nexora-emerald/50 bg-nexora-emerald/10 p-4 text-sm text-nexora-emerald"
+          >
             <CheckCircle2 className="h-4 w-4 shrink-0" />
             <span>{notice}</span>
           </div>
@@ -184,36 +245,57 @@ export function DepartmentDetailView({ departmentId, userEmail }: DepartmentDeta
           </div>
         ) : detail ? (
           <div className="grid gap-6 lg:grid-cols-3">
-            <form onSubmit={handleSaveSubmit} className="nexora-panel space-y-4 rounded-2xl p-6 lg:col-span-2">
+            <form
+              onSubmit={handleSaveSubmit}
+              className="nexora-panel space-y-4 rounded-2xl p-6 lg:col-span-2"
+            >
               <h2 className="text-lg font-semibold text-white">Informations administrables</h2>
 
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label htmlFor="dept-name" className="mb-1.5 block font-mono text-xs uppercase text-nexora-muted">
+                  <label
+                    htmlFor="dept-name"
+                    className="mb-1.5 block font-mono text-xs uppercase text-nexora-muted"
+                  >
                     Nom
                   </label>
                   <input
                     id="dept-name"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    className="w-full rounded-xl border border-nexora-border bg-[#0d0e1f] px-3.5 py-2 text-sm text-white focus:border-nexora-cyan focus:outline-none"
+                    className="w-full rounded-xl border border-nexora-border bg-[#0d0e1f] px-3.5 py-2 text-sm text-white focus:border-nexora-cyan focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                   />
                 </div>
                 <div>
-                  <label htmlFor="dept-color" className="mb-1.5 block font-mono text-xs uppercase text-nexora-muted">
+                  <label
+                    htmlFor="dept-color"
+                    className="mb-1.5 block font-mono text-xs uppercase text-nexora-muted"
+                  >
                     Couleur (#RRGGBB)
                   </label>
-                  <input
-                    id="dept-color"
-                    value={colorHex}
-                    onChange={(e) => setColorHex(e.target.value)}
-                    className="w-full rounded-xl border border-nexora-border bg-[#0d0e1f] px-3.5 py-2 font-mono text-sm text-white focus:border-nexora-cyan focus:outline-none"
-                  />
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="color"
+                      aria-label="Sélecteur visuel de couleur du département"
+                      value={pickerValue}
+                      onChange={(e) => setColorHex(e.target.value)}
+                      className="h-10 w-12 shrink-0 cursor-pointer rounded-xl border border-nexora-border bg-[#0d0e1f] p-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
+                    />
+                    <input
+                      id="dept-color"
+                      value={colorHex}
+                      onChange={(e) => setColorHex(e.target.value)}
+                      className="w-full rounded-xl border border-nexora-border bg-[#0d0e1f] px-3.5 py-2 font-mono text-sm text-white focus:border-nexora-cyan focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
+                    />
+                  </div>
                 </div>
               </div>
 
               <div>
-                <label htmlFor="dept-mission" className="mb-1.5 block font-mono text-xs uppercase text-nexora-muted">
+                <label
+                  htmlFor="dept-mission"
+                  className="mb-1.5 block font-mono text-xs uppercase text-nexora-muted"
+                >
                   Mission
                 </label>
                 <textarea
@@ -221,7 +303,7 @@ export function DepartmentDetailView({ departmentId, userEmail }: DepartmentDeta
                   rows={4}
                   value={mission}
                   onChange={(e) => setMission(e.target.value)}
-                  className="w-full rounded-xl border border-nexora-border bg-[#0d0e1f] px-3.5 py-2.5 text-sm text-white focus:border-nexora-cyan focus:outline-none"
+                  className="w-full rounded-xl border border-nexora-border bg-[#0d0e1f] px-3.5 py-2.5 text-sm text-white focus:border-nexora-cyan focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                 />
               </div>
 
@@ -229,7 +311,7 @@ export function DepartmentDetailView({ departmentId, userEmail }: DepartmentDeta
                 <button
                   type="submit"
                   disabled={saving}
-                  className="inline-flex items-center gap-2 rounded-xl border border-nexora-cyan/60 bg-nexora-cyan/15 px-4 py-2 font-mono text-xs font-medium text-nexora-cyan transition hover:bg-nexora-cyan/25"
+                  className="inline-flex items-center gap-2 rounded-xl border border-nexora-cyan/60 bg-nexora-cyan/15 px-4 py-2 font-mono text-xs font-medium text-nexora-cyan transition hover:bg-nexora-cyan/25 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                 >
                   <Save className="h-3.5 w-3.5" />
                   Enregistrer
@@ -238,8 +320,9 @@ export function DepartmentDetailView({ departmentId, userEmail }: DepartmentDeta
                 <button
                   type="button"
                   onClick={() => setConfirmAction("delete")}
-                  disabled={deleting}
-                  className="inline-flex items-center gap-2 rounded-xl border border-nexora-pink/50 bg-nexora-pink/10 px-4 py-2 font-mono text-xs text-nexora-pink transition hover:bg-nexora-pink/20"
+                  disabled={deleting || deleteBlocked}
+                  title={deleteBlockedReason}
+                  className="inline-flex items-center gap-2 rounded-xl border border-nexora-pink/50 bg-nexora-pink/10 px-4 py-2 font-mono text-xs text-nexora-pink transition hover:bg-nexora-pink/20 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   Supprimer le département
@@ -256,7 +339,7 @@ export function DepartmentDetailView({ departmentId, userEmail }: DepartmentDeta
                   <p className="font-mono text-xs text-nexora-muted">{detail.lead.role_title}</p>
                   <Link
                     href={`/agents/${detail.lead.id}`}
-                    className="mt-2 inline-block font-mono text-xs text-nexora-cyan hover:underline"
+                    className="mt-2 inline-block font-mono text-xs text-nexora-cyan hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                   >
                     Consulter sa fiche →
                   </Link>
@@ -271,16 +354,33 @@ export function DepartmentDetailView({ departmentId, userEmail }: DepartmentDeta
                   <Link
                     key={ag.id}
                     href={`/agents/${ag.id}`}
-                    className="flex items-center justify-between rounded-xl border border-nexora-border/70 bg-nexora-bg/50 px-3 py-2 text-xs hover:border-white/30"
+                    className="flex items-center justify-between gap-2 rounded-xl border border-nexora-border/70 bg-nexora-bg/50 px-3 py-2 text-xs hover:border-white/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                   >
-                    <div>
-                      <p className="font-medium text-white">{ag.display_name}</p>
-                      <p className="font-mono text-[10px] text-nexora-muted">Phase {ag.phase}</p>
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-white">{ag.display_name}</p>
+                      <p className="font-mono text-[10px] text-nexora-muted">
+                        {ag.is_lead ? "Responsable" : "Spécialiste"}
+                      </p>
                     </div>
-                    <span className="inline-flex items-center gap-1 rounded-full border border-nexora-border px-2 py-0.5 font-mono text-[10px] text-nexora-muted">
-                      <Lock className="h-2.5 w-2.5" />
-                      {ag.status}
-                    </span>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span
+                        className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${
+                          ag.is_enabled
+                            ? "border-nexora-emerald/40 text-nexora-emerald"
+                            : "border-nexora-border text-nexora-muted"
+                        }`}
+                      >
+                        {formatAgentStatus(ag.status, ag.is_enabled)}
+                      </span>
+                      {!ag.is_executable ? (
+                        <span
+                          title="Exécution autonome verrouillée"
+                          className="text-nexora-amber"
+                        >
+                          <Lock className="h-3 w-3" />
+                        </span>
+                      ) : null}
+                    </div>
                   </Link>
                 ))}
               </div>
@@ -292,7 +392,7 @@ export function DepartmentDetailView({ departmentId, userEmail }: DepartmentDeta
       <ConfirmDialog
         open={confirmAction === "save"}
         title="Confirmer la modification du département"
-        description="Les modifications seront persistées en PostgreSQL, auditées et diffusées via SSE."
+        description="Les modifications seront enregistrées, auditées et diffusées en temps réel."
         confirmLabel="Confirmer"
         busy={saving}
         onConfirm={() => void executeSave()}
@@ -301,9 +401,9 @@ export function DepartmentDetailView({ departmentId, userEmail }: DepartmentDeta
 
       <ConfirmDialog
         open={confirmAction === "delete"}
-        title="Tenter la suppression du département"
-        description="Par sécurité, le backend refuse toute suppression si des agents sont rattachés ou s'il s'agit de la direction transversale."
-        confirmLabel="Vérifier et supprimer"
+        title="Supprimer ce département"
+        description="Cette action supprimera définitivement le département sélectionné s'il n'a aucun agent rattaché."
+        confirmLabel="Confirmer la suppression"
         destructive
         busy={deleting}
         onConfirm={() => void executeDelete()}

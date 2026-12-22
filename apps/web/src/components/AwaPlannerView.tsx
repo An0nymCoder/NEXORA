@@ -2,6 +2,7 @@
 
 import {
   AlertTriangle,
+  ArrowRight,
   Bot,
   CheckCircle2,
   Cpu,
@@ -46,11 +47,48 @@ const DRAFT_STATUS_BADGE: Record<string, string> = {
   REJECTED: "border-nexora-pink/60 bg-nexora-pink/10 text-nexora-pink",
 };
 
+const DRAFT_STATUS_LABEL: Record<string, string> = {
+  NEEDS_CLARIFICATION: "À préciser",
+  PENDING_CEO_APPROVAL: "En attente CEO",
+  APPROVED: "Approuvé",
+  REJECTED: "Refusé",
+};
+
 const COMPLEXITY_BADGE: Record<string, string> = {
   low: "border-nexora-emerald/40 text-nexora-emerald",
   medium: "border-nexora-cyan/40 text-nexora-cyan",
   high: "border-nexora-amber/50 text-nexora-amber",
   critical: "border-nexora-pink/60 text-nexora-pink",
+};
+
+const COMPLEXITY_LABEL: Record<string, string> = {
+  low: "Faible",
+  medium: "Moyenne",
+  high: "Élevée",
+  critical: "Critique",
+};
+
+const ASSESSMENT_LABEL: Record<string, string> = {
+  valid: "Complète",
+  ambiguous: "Ambiguë",
+  incomplete: "Incomplète",
+};
+
+const ANALYSIS_STATE_LABEL: Record<string, string> = {
+  initial: "Initialisée",
+  clarifying: "Clarification",
+  ready: "Prête",
+  draft_generated: "Plan proposé",
+  approved: "Approuvée",
+  rejected: "Refusée",
+};
+
+const PLANNER_MODE_LABEL: Record<string, string> = {
+  controlled_simulation: "Assisté",
+  structured_planner: "Structuré",
+  ai_gateway: "Assistant IA",
+  antigravity_llm: "Assistant IA",
+  antigravity_runtime: "Orchestration",
 };
 
 const TURN_TYPE_LABEL: Record<string, string> = {
@@ -127,10 +165,11 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
   const detailRequestSeq = useRef(0);
   const selectedDraftRef = useRef<AwaPlanDraftDetail | null>(null);
   const selectedConvIdRef = useRef<string | null>(null);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const convEndRef = useRef<HTMLDivElement | null>(null);
 
   const [activeMode, setActiveMode] = useState<"direct" | "conversational">("direct");
 
-  // Phase 4.4 LLM & Runtime governance status & conversational state
   const [llmStatus, setLlmStatus] = useState<AwaLlmStatusResponse | null>(null);
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatusResponse | null>(null);
   const [conversations, setConversations] = useState<AwaConversationSummary[]>([]);
@@ -142,7 +181,6 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
   const [convReplyInput, setConvReplyInput] = useState("");
   const [convBusy, setConvBusy] = useState(false);
 
-  // Phase 4.3 drafts state
   const [draftsData, setDraftsData] = useState<AwaDraftListResponse | null>(null);
   const [selectedDraftId, setSelectedDraftId] = useState<string | null>(null);
   const [selectedDraft, setSelectedDraft] = useState<AwaPlanDraftDetail | null>(null);
@@ -151,9 +189,8 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
   const [titleInput, setTitleInput] = useState("");
   const [requestInput, setRequestInput] = useState("");
   const [contextInput, setContextInput] = useState("");
-  const [decisionReason, setDecisionReason] = useState(
-    "Plan structuré vérifié et validé par le CEO.",
-  );
+  // Audit integrity: never prefill a CEO decision reason!
+  const [decisionReason, setDecisionReason] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
 
   const [loading, setLoading] = useState(true);
@@ -165,29 +202,44 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
   } | null>(null);
 
   const [error, setError] = useState<string | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [lastApprovedResult, setLastApprovedResult] =
     useState<AwaDraftApproveResponse | null>(null);
 
   const loadLlmAndConversations = useCallback(async () => {
-    try {
-      const [statusRes, convsRes, rtRes] = await Promise.allSettled([
-        apiRequest<AwaLlmStatusResponse>("/api/awa/llm/status"),
-        apiRequest<AwaConversationSummary[]>("/api/awa/conversations"),
-        apiRequest<RuntimeStatusResponse>("/api/runtime/status"),
-      ]);
-      if (statusRes.status === "fulfilled" && statusRes.value) {
-        setLlmStatus(statusRes.value);
-      }
-      if (convsRes.status === "fulfilled" && Array.isArray(convsRes.value)) {
-        setConversations(convsRes.value);
-      }
-      if (rtRes.status === "fulfilled" && rtRes.value) {
-        setRuntimeStatus(rtRes.value);
-      }
-    } catch {
-      // Ignoré en environnement isolé si endpoints optionnels absents
+    const warnings: string[] = [];
+    const [statusRes, convsRes, rtRes] = await Promise.allSettled([
+      apiRequest<AwaLlmStatusResponse>("/api/awa/llm/status"),
+      apiRequest<AwaConversationSummary[]>("/api/awa/conversations"),
+      apiRequest<RuntimeStatusResponse>("/api/runtime/status"),
+    ]);
+
+    if (statusRes.status === "fulfilled" && statusRes.value) {
+      setLlmStatus(statusRes.value);
+    } else if (statusRes.status === "rejected") {
+      warnings.push("Statut du moteur IA momentanément indisponible.");
     }
+
+    if (convsRes.status === "fulfilled" && Array.isArray(convsRes.value)) {
+      setConversations(convsRes.value);
+    } else if (convsRes.status === "rejected") {
+      const err = convsRes.reason;
+      if (err instanceof ApiError && err.status === 401) {
+        routerRef.current.push("/login");
+        routerRef.current.refresh();
+        return;
+      }
+      warnings.push("Historique des échanges guidés inaccessible.");
+    }
+
+    if (rtRes.status === "fulfilled" && rtRes.value) {
+      setRuntimeStatus(rtRes.value);
+    } else if (rtRes.status === "rejected") {
+      warnings.push("État du moteur d'exécution indisponible.");
+    }
+
+    setWarning(warnings.length > 0 ? warnings.join(" ") : null);
   }, []);
 
   const loadConversationDetail = useCallback(async (conversationId: string) => {
@@ -197,13 +249,12 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
       const detailRes = await apiRequest<AwaConversationDetailResponse>(
         `/api/awa/conversations/${conversationId}`,
       );
-      if (seq !== detailRequestSeq.current) return; // réponse obsolète (autre conversation)
+      if (seq !== detailRequestSeq.current) return;
       setConvDetail(detailRes);
       if (detailRes.drafts.length > 0) {
         setSelectedDraft(detailRes.drafts[0]);
         setSelectedDraftId(detailRes.drafts[0].id);
       } else {
-        // Aucune trace du brouillon de la conversation précédente.
         setSelectedDraft(null);
         setSelectedDraftId(null);
       }
@@ -214,7 +265,6 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
         routerRef.current.refresh();
         return;
       }
-      // Ne conserve aucun état résiduel d'une autre conversation.
       setConvDetail((prev) => (prev?.conversation.id === conversationId ? prev : null));
       setSelectedDraft((prev) => (prev?.conversation_id === conversationId ? prev : null));
       if (selectedDraftRef.current?.conversation_id !== conversationId) {
@@ -224,43 +274,50 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
     }
   }, []);
 
-  const loadDrafts = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    const params = new URLSearchParams();
-    if (statusFilter) params.set("status", statusFilter);
-    try {
-      const qs = params.toString();
-      const res = await apiRequest<AwaDraftListResponse>(
-        qs ? `/api/awa/drafts?${qs}` : "/api/awa/drafts",
-      );
-      setDraftsData(res);
-      setSelectedDraft((prev) => {
-        if (prev) {
-          const updated = res.items.find((item) => item.id === prev.id);
-          return updated ?? prev;
+  const loadDrafts = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      setError(null);
+      const params = new URLSearchParams();
+      if (statusFilter) params.set("status", statusFilter);
+      try {
+        const qs = params.toString();
+        const res = await apiRequest<AwaDraftListResponse>(
+          qs ? `/api/awa/drafts?${qs}` : "/api/awa/drafts",
+        );
+        setDraftsData(res);
+        setSelectedDraft((prev) => {
+          if (prev) {
+            const updated = res.items.find((item) => item.id === prev.id);
+            return updated ?? prev;
+          }
+          return selectedConvIdRef.current ? null : (res.items[0] ?? null);
+        });
+        setSelectedDraftId((prev) =>
+          prev ?? (selectedConvIdRef.current ? null : (res.items[0]?.id ?? null)),
+        );
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          routerRef.current.push("/login");
+          routerRef.current.refresh();
+          return;
         }
-        // Dans une conversation sélectionnée, ne jamais retomber sur le premier brouillon global.
-        return selectedConvIdRef.current ? null : (res.items[0] ?? null);
-      });
-      setSelectedDraftId((prev) =>
-        prev ?? (selectedConvIdRef.current ? null : (res.items[0]?.id ?? null)),
-      );
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        routerRef.current.push("/login");
-        routerRef.current.refresh();
-        return;
+        setError(
+          err instanceof ApiError ? err.message : "Impossible de charger les brouillons Awa.",
+        );
+      } finally {
+        if (!silent) setLoading(false);
       }
-      setError(err instanceof ApiError ? err.message : "Impossible de charger les brouillons Awa.");
-    } finally {
-      setLoading(false);
-    }
-  }, [statusFilter]);
+    },
+    [statusFilter],
+  );
 
   useEffect(() => {
-    void loadDrafts();
+    void loadDrafts(false);
     void loadLlmAndConversations();
+    return () => {
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    };
   }, [loadDrafts, loadLlmAndConversations]);
 
   useEffect(() => {
@@ -275,17 +332,26 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
     }
   }, [activeMode, loadConversationDetail, selectedConvId]);
 
+  useEffect(() => {
+    if (convDetail?.messages.length && typeof convEndRef.current?.scrollIntoView === "function") {
+      convEndRef.current.scrollIntoView({ behavior: "smooth", block: "end" });
+    }
+  }, [convDetail?.messages.length, selectedConvId]);
+
   const handleSseEvent = useCallback(
     (event: EventEnvelope) => {
       if (event.type.startsWith("awa.")) {
-        void loadDrafts();
-        void loadLlmAndConversations();
-        if (selectedConvId) {
-          void loadConversationDetail(selectedConvId);
-        }
+        if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = setTimeout(() => {
+          void loadDrafts(true);
+          void loadLlmAndConversations();
+          if (selectedConvIdRef.current) {
+            void loadConversationDetail(selectedConvIdRef.current);
+          }
+        }, 300);
       }
     },
-    [loadConversationDetail, loadDrafts, loadLlmAndConversations, selectedConvId],
+    [loadConversationDetail, loadDrafts, loadLlmAndConversations],
   );
 
   const { status: sseStatus, reconnect } = useNexoraEvents({
@@ -308,6 +374,7 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
     try {
       const created = await apiRequest<AwaPlanDraftDetail>("/api/awa/analyze", {
         method: "POST",
+        timeoutMs: 120000,
         body: {
           title: titleInput.trim() || null,
           ceo_request: requestInput.trim(),
@@ -320,13 +387,18 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
       setContextInput("");
       setSelectedDraftId(created.id);
       setSelectedDraft(created);
-      await loadDrafts();
+      await loadDrafts(true);
       setNotice(
         created.status === "NEEDS_CLARIFICATION"
           ? "Awa signale une demande ambiguë ou incomplète et demande des précisions."
           : `Brouillon structuré généré (${created.analysis.proposed_missions?.length ?? 0} mission(s)). En attente de décision CEO.`,
       );
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        routerRef.current.push("/login");
+        routerRef.current.refresh();
+        return;
+      }
       setError(err instanceof ApiError ? err.message : "Échec de l'analyse d'Awa.");
     } finally {
       setAnalyzing(false);
@@ -343,14 +415,18 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
     }
     setConvBusy(true);
     try {
-      const detailRes = await apiRequest<AwaConversationDetailResponse>("/api/awa/conversations", {
-        method: "POST",
-        body: {
-          title: convTitleInput.trim(),
-          initial_message: convInitialInput.trim() || null,
-          generate_plan: false,
+      const detailRes = await apiRequest<AwaConversationDetailResponse>(
+        "/api/awa/conversations",
+        {
+          method: "POST",
+          timeoutMs: 120000,
+          body: {
+            title: convTitleInput.trim(),
+            initial_message: convInitialInput.trim() || null,
+            generate_plan: false,
+          },
         },
-      });
+      );
       setConvTitleInput("");
       setConvInitialInput("");
       setSelectedConvId(detailRes.conversation.id);
@@ -364,11 +440,16 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
         setSelectedDraftId(null);
       }
       await loadLlmAndConversations();
-      await loadDrafts();
-      setNotice("Conversation LLM avec Awa initialisée.");
+      await loadDrafts(true);
+      setNotice("Dialogue guidé avec Awa initialisé.");
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        routerRef.current.push("/login");
+        routerRef.current.refresh();
+        return;
+      }
       setError(
-        err instanceof ApiError ? err.message : "Impossible de démarrer la conversation LLM.",
+        err instanceof ApiError ? err.message : "Impossible de démarrer le dialogue avec Awa.",
       );
     } finally {
       setConvBusy(false);
@@ -391,6 +472,7 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
         `/api/awa/conversations/${selectedConvId}/messages`,
         {
           method: "POST",
+          timeoutMs: 120000,
           body: {
             content,
             generate_plan: generatePlan,
@@ -408,25 +490,44 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
         setSelectedDraftId(null);
       }
       await loadLlmAndConversations();
-      await loadDrafts();
+      await loadDrafts(true);
       setNotice(
         updated.conversation.analysis_state === "clarifying"
           ? "Awa demande des précisions complémentaires avant de finaliser le plan."
           : "Plan mis à jour par Awa et prêt pour validation CEO.",
       );
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        routerRef.current.push("/login");
+        routerRef.current.refresh();
+        return;
+      }
       setError(
         err instanceof ApiError
           ? err.message
-          : "Erreur du fournisseur LLM lors de la conversation.",
+          : "Erreur du moteur d'analyse lors de la conversation.",
       );
     } finally {
       setConvBusy(false);
     }
   }
 
+  function requestDecision(draftId: string, action: "approve" | "reject") {
+    setError(null);
+    if (action === "reject" && decisionReason.trim().length < 3) {
+      setError("Veuillez indiquer un motif clair (3 caractères min.) avant de refuser ce plan.");
+      return;
+    }
+    setPendingDecision({ draftId, action });
+  }
+
   async function executeDecision() {
     if (!pendingDecision) return;
+    if (pendingDecision.action === "reject" && decisionReason.trim().length < 3) {
+      setPendingDecision(null);
+      setError("Un motif explicite est requis pour refuser ce brouillon.");
+      return;
+    }
     setDecisionBusy(true);
     setError(null);
     setNotice(null);
@@ -437,15 +538,16 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
           {
             method: "POST",
             body: {
-              reason: decisionReason.trim() || "Validation CEO.",
+              reason: decisionReason.trim() || "Plan validé par le CEO.",
               project_skills_to_workspaces: true,
             },
           },
         );
         setSelectedDraft(res.draft);
         setLastApprovedResult(res);
+        setDecisionReason("");
         setNotice(
-          `Brouillon approuvé : ${res.created_missions.length} mission(s) créée(s) sans exécution automatique (${res.projected_skills_count} skill(s) APPROVED projeté(s)).`,
+          `Brouillon approuvé : ${res.created_missions.length} mission(s) créée(s) sans exécution automatique (${res.projected_skills_count} compétence(s) projetée(s)).`,
         );
       } else {
         const rejected = await apiRequest<AwaPlanDraftDetail>(
@@ -453,20 +555,26 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
           {
             method: "POST",
             body: {
-              reason: decisionReason.trim() || "Refus CEO.",
+              reason: decisionReason.trim(),
             },
           },
         );
         setSelectedDraft(rejected);
         setLastApprovedResult(null);
+        setDecisionReason("");
         setNotice("Brouillon refusé par le CEO. Aucune mission créée.");
       }
-      await loadDrafts();
+      await loadDrafts(true);
       if (selectedConvId) {
         await loadConversationDetail(selectedConvId);
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Décision CEO refusée par le backend.");
+      if (err instanceof ApiError && err.status === 401) {
+        routerRef.current.push("/login");
+        routerRef.current.refresh();
+        return;
+      }
+      setError(err instanceof ApiError ? err.message : "Décision CEO refusée.");
     } finally {
       setPendingDecision(null);
       setDecisionBusy(false);
@@ -485,7 +593,7 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
       setConvInitialInput(
         `Demande initiale : ${selectedDraft.ceo_request}\nRéponse à « ${question} » : `,
       );
-      setNotice("Brouillon transféré en conversation multi-tours pour répondre à Awa.");
+      setNotice("Brouillon transféré en planification guidée pour répondre à Awa.");
     }
   }
 
@@ -498,14 +606,14 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <p className="font-mono text-xs uppercase tracking-[0.2em] text-nexora-cyan">
-              Phase 4.4 · Intelligence Conversationnelle &amp; Planification d&apos;Awa
+              Planification guidée · Secrétariat Général
             </p>
             <h1 className="mt-1 flex items-center gap-2 text-2xl font-semibold text-white">
               <Sparkles className="h-5 w-5 text-nexora-cyan" />
               Planification &amp; Brouillons de Missions
             </h1>
             <p className="mt-1 text-xs text-nexora-muted">
-              Awa raisonne sur vos demandes multi-tours, sélectionne uniquement les skills APPROVED et soumet chaque plan à l&apos;approbation CEO.
+              Awa structure vos objectifs en plusieurs étapes, associe vos compétences approuvées et soumet chaque plan à votre validation CEO.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -517,7 +625,7 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-nexora-cyan/40 bg-nexora-cyan/10 px-3 py-1 text-nexora-cyan">
                   <Cpu className="h-3 w-3" />
                   {llmStatus.provider} · {llmStatus.model} · effort {llmStatus.effort} (
-                  {llmStatus.planning_llm_enabled ? "LLM actif" : "LLM désactivé"})
+                  {llmStatus.planning_llm_enabled ? "Actif" : "Désactivé"})
                 </span>
                 <span className="rounded-full border border-nexora-border px-3 py-1 text-nexora-muted">
                   {(llmStatus.monthly_usage?.total_tokens ?? 0).toLocaleString("fr-FR")} tok/mois
@@ -529,7 +637,7 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                   Coût mensuel : {formatMonthlyCost(llmStatus.monthly_usage)}
                   {llmStatus.monthly_budget_usd
                     ? ` · budget ${llmStatus.monthly_budget_usd.toFixed(2)} USD`
-                    : " · budget USD non défini"}
+                    : " · budget non défini"}
                 </span>
                 <span
                   className={`rounded-full border px-3 py-1 ${
@@ -545,19 +653,19 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
             ) : null}
             {runtimeStatus ? (
               <span className="inline-flex items-center gap-1.5 rounded-full border border-nexora-violet/40 bg-nexora-violet/10 px-3 py-1 font-mono text-[11px] text-nexora-violet">
-                Runtime : {runtimeStatus.binary_present ? "agy prêt" : "binaire absent"} ·{" "}
+                Moteur : {runtimeStatus.binary_present ? "prêt" : "non détecté"} ·{" "}
                 {runtimeStatus.runtime_enabled ? "actif" : "verrouillé"}
               </span>
             ) : null}
             <span className="inline-flex items-center gap-1.5 rounded-full border border-nexora-emerald/40 bg-nexora-emerald/10 px-3 py-1 font-mono text-[11px] text-nexora-emerald">
               <Lock className="h-3 w-3" />
-              toolPermission=strict · Exécution auto désactivée
+              Mode strict · Exécution auto désactivée
             </span>
             <Link
               href="/awa"
-              className="rounded-xl border border-nexora-border px-3 py-1.5 font-mono text-xs text-nexora-muted hover:border-nexora-cyan/50 hover:text-white"
+              className="rounded-xl border border-nexora-border px-3 py-1.5 font-mono text-xs text-nexora-muted hover:border-nexora-cyan/50 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
             >
-              Conversations Phase 3 →
+              Mode rapide →
             </Link>
           </div>
         </div>
@@ -567,7 +675,7 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
           <button
             type="button"
             onClick={() => setActiveMode("direct")}
-            className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2 font-mono text-xs transition ${
+            className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2 font-mono text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70 ${
               activeMode === "direct"
                 ? "border-nexora-cyan bg-nexora-cyan/15 text-nexora-cyan"
                 : "border-nexora-border bg-nexora-panel text-nexora-muted hover:text-white"
@@ -579,14 +687,14 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
           <button
             type="button"
             onClick={() => setActiveMode("conversational")}
-            className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2 font-mono text-xs transition ${
+            className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2 font-mono text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70 ${
               activeMode === "conversational"
                 ? "border-nexora-violet bg-nexora-violet/20 text-white"
                 : "border-nexora-border bg-nexora-panel text-nexora-muted hover:text-white"
             }`}
           >
             <MessageSquare className="h-3.5 w-3.5" />
-            Conversation LLM multi-tours ({conversations.length})
+            Dialogue guidé ({conversations.length})
           </button>
         </div>
 
@@ -599,7 +707,7 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
               tone: "text-nexora-cyan",
             },
             {
-              label: "Clarification requise",
+              label: "À préciser",
               value: counts.NEEDS_CLARIFICATION ?? 0,
               tone: "text-nexora-amber",
             },
@@ -622,6 +730,16 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
             </div>
           ))}
         </section>
+
+        {warning ? (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-2xl border border-nexora-amber/50 bg-nexora-amber/10 p-3.5 text-xs text-nexora-amber"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{warning}</span>
+          </div>
+        ) : null}
 
         {error ? (
           <div
@@ -650,44 +768,56 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
               <>
                 <form
                   onSubmit={handleCreateLlmConversation}
-                  className="nexora-panel rounded-2xl p-4 space-y-3"
+                  className="nexora-panel space-y-3 rounded-2xl p-4"
                 >
                   <h2 className="flex items-center gap-2 font-mono text-xs uppercase tracking-wider text-nexora-violet">
                     <MessageSquare className="h-4 w-4" />
-                    Nouvelle conversation LLM avec Awa
+                    Nouveau dialogue guidé avec Awa
                   </h2>
-                  <input
-                    type="text"
-                    aria-label="Titre de la conversation Awa"
-                    value={convTitleInput}
-                    onChange={(e) => setConvTitleInput(e.target.value)}
-                    placeholder="Ex: Lancement SaaS B2B Q1"
-                    className="w-full rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 text-sm text-white focus:border-nexora-violet focus:outline-none"
-                  />
-                  <textarea
-                    aria-label="Message initial pour Awa LLM"
-                    rows={3}
-                    value={convInitialInput}
-                    onChange={(e) => setConvInitialInput(e.target.value)}
-                    placeholder="Décrivez votre objectif complexe (optionnel pour démarrer à vide)..."
-                    className="w-full rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 text-sm text-white focus:border-nexora-violet focus:outline-none"
-                  />
+                  <div>
+                    <label htmlFor="planner-conv-title" className="sr-only">
+                      Titre du dialogue
+                    </label>
+                    <input
+                      id="planner-conv-title"
+                      type="text"
+                      aria-label="Titre de la conversation Awa"
+                      value={convTitleInput}
+                      onChange={(e) => setConvTitleInput(e.target.value)}
+                      placeholder="Ex : Lancement SaaS B2B Q1"
+                      className="w-full rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 text-sm text-white focus:border-nexora-violet focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="planner-conv-init" className="sr-only">
+                      Message initial pour Awa
+                    </label>
+                    <textarea
+                      id="planner-conv-init"
+                      aria-label="Message initial pour Awa"
+                      rows={3}
+                      value={convInitialInput}
+                      onChange={(e) => setConvInitialInput(e.target.value)}
+                      placeholder="Décrivez votre objectif complexe (optionnel pour démarrer à vide)..."
+                      className="w-full rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 text-sm text-white focus:border-nexora-violet focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
+                    />
+                  </div>
                   <button
                     type="submit"
                     disabled={convBusy}
-                    className="w-full rounded-xl border border-nexora-violet bg-nexora-violet/20 px-4 py-2 font-mono text-xs font-medium text-white transition hover:bg-nexora-violet/35 disabled:opacity-50"
+                    className="w-full rounded-xl border border-nexora-violet bg-nexora-violet/20 px-4 py-2 font-mono text-xs font-medium text-white transition hover:bg-nexora-violet/35 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                   >
-                    {convBusy ? "Awa raisonne..." : "Démarrer la conversation LLM"}
+                    {convBusy ? "Awa analyse..." : "Démarrer le dialogue guidé"}
                   </button>
                 </form>
 
-                <section className="nexora-panel rounded-2xl p-4 space-y-2.5">
+                <section className="nexora-panel space-y-2.5 rounded-2xl p-4">
                   <h2 className="font-mono text-xs uppercase tracking-wider text-nexora-muted">
-                    Historique des conversations ({conversations.length})
+                    Historique des dialogues ({conversations.length})
                   </h2>
                   {conversations.length === 0 ? (
                     <p className="py-4 text-center text-xs text-nexora-muted">
-                      Aucune conversation LLM enregistrée.
+                      Aucun dialogue guidé enregistré.
                     </p>
                   ) : (
                     <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
@@ -705,18 +835,18 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                               setSelectedConvId(c.id);
                             }
                           }}
-                          className={`w-full rounded-xl border p-3 text-left transition ${
+                          className={`w-full rounded-xl border p-3 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70 ${
                             selectedConvId === c.id
                               ? "border-nexora-violet bg-nexora-panelSoft"
                               : "border-nexora-border bg-nexora-bg/60 hover:border-white/30"
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold text-white truncate">
+                            <span className="truncate text-xs font-semibold text-white">
                               {c.title}
                             </span>
-                            <span className="rounded-full border border-nexora-border px-2 py-0.5 font-mono text-[10px] text-nexora-cyan">
-                              {c.analysis_state}
+                            <span className="shrink-0 rounded-full border border-nexora-border px-2 py-0.5 font-mono text-[10px] text-nexora-cyan">
+                              {ANALYSIS_STATE_LABEL[c.analysis_state] ?? c.analysis_state}
                             </span>
                           </div>
                           <p className="mt-1 font-mono text-[10px] text-nexora-muted">
@@ -731,71 +861,89 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
             ) : (
               <form
                 onSubmit={handleAnalyzeSubmit}
-                className="nexora-panel rounded-2xl p-4 space-y-3"
+                className="nexora-panel space-y-3 rounded-2xl p-4"
               >
                 <h2 className="flex items-center gap-2 font-mono text-xs uppercase tracking-wider text-nexora-cyan">
                   <Bot className="h-4 w-4" />
                   Soumettre une demande à Awa
                 </h2>
-                <input
-                  type="text"
-                  aria-label="Titre du brouillon"
-                  value={titleInput}
-                  onChange={(e) => setTitleInput(e.target.value)}
-                  placeholder="Titre court (optionnel)"
-                  className="w-full rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 text-sm text-white focus:border-nexora-cyan focus:outline-none"
-                />
-                <textarea
-                  aria-label="Demande CEO en langage naturel"
-                  rows={4}
-                  value={requestInput}
-                  onChange={(e) => setRequestInput(e.target.value)}
-                  placeholder="Ex: Concevoir une API REST Python sécurisée avec JWT et tests, puis produire une vidéo B2B et une campagne LinkedIn."
-                  className="w-full rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 text-sm text-white focus:border-nexora-cyan focus:outline-none"
-                />
-                <input
-                  type="text"
-                  aria-label="Contexte additionnel"
-                  value={contextInput}
-                  onChange={(e) => setContextInput(e.target.value)}
-                  placeholder="Contraintes ou contexte complémentaire (optionnel)"
-                  className="w-full rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 text-xs text-white focus:border-nexora-cyan focus:outline-none"
-                />
+                <div>
+                  <label htmlFor="planner-draft-title" className="sr-only">
+                    Titre du brouillon
+                  </label>
+                  <input
+                    id="planner-draft-title"
+                    type="text"
+                    aria-label="Titre du brouillon"
+                    value={titleInput}
+                    onChange={(e) => setTitleInput(e.target.value)}
+                    placeholder="Titre court (optionnel)"
+                    className="w-full rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 text-sm text-white focus:border-nexora-cyan focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="planner-draft-req" className="sr-only">
+                    Demande CEO en langage naturel
+                  </label>
+                  <textarea
+                    id="planner-draft-req"
+                    aria-label="Demande CEO en langage naturel"
+                    rows={4}
+                    value={requestInput}
+                    onChange={(e) => setRequestInput(e.target.value)}
+                    placeholder="Ex : Concevoir une API sécurisée avec tests, puis produire une vidéo B2B et une campagne LinkedIn."
+                    className="w-full rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 text-sm text-white focus:border-nexora-cyan focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="planner-draft-ctx" className="sr-only">
+                    Contexte additionnel
+                  </label>
+                  <input
+                    id="planner-draft-ctx"
+                    type="text"
+                    aria-label="Contexte additionnel"
+                    value={contextInput}
+                    onChange={(e) => setContextInput(e.target.value)}
+                    placeholder="Contraintes ou contexte complémentaire (optionnel)"
+                    className="w-full rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 text-xs text-white focus:border-nexora-cyan focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
+                  />
+                </div>
                 <button
                   type="submit"
                   disabled={analyzing}
-                  className="w-full rounded-xl border border-nexora-cyan/60 bg-nexora-cyan/15 px-4 py-2 font-mono text-xs font-medium text-nexora-cyan transition hover:bg-nexora-cyan/25 disabled:opacity-50"
+                  className="w-full rounded-xl border border-nexora-cyan/60 bg-nexora-cyan/15 px-4 py-2 font-mono text-xs font-medium text-nexora-cyan transition hover:bg-nexora-cyan/25 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                 >
                   {analyzing ? "Analyse en cours..." : "Analyser et générer un brouillon"}
                 </button>
               </form>
             )}
 
-            <section className="nexora-panel rounded-2xl p-4 space-y-3">
+            <section className="nexora-panel space-y-3 rounded-2xl p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-mono text-xs uppercase tracking-wider text-nexora-muted">
-                  Brouillons persistés ({draftsData?.items.length ?? 0})
+                  Brouillons ({draftsData?.items.length ?? 0})
                 </h2>
                 <div className="flex items-center gap-2">
                   <select
                     aria-label="Filtrer les brouillons par statut"
                     value={statusFilter}
                     onChange={(e) => setStatusFilter(e.target.value)}
-                    className="rounded-lg border border-nexora-border bg-nexora-bg px-2 py-1 text-[11px] text-white"
+                    className="rounded-lg border border-nexora-border bg-nexora-bg px-2 py-1 text-[11px] text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                   >
                     <option value="">Tous statuts</option>
-                    <option value="PENDING_CEO_APPROVAL">PENDING_CEO_APPROVAL</option>
-                    <option value="NEEDS_CLARIFICATION">NEEDS_CLARIFICATION</option>
-                    <option value="APPROVED">APPROVED</option>
-                    <option value="REJECTED">REJECTED</option>
+                    <option value="PENDING_CEO_APPROVAL">En attente CEO</option>
+                    <option value="NEEDS_CLARIFICATION">À préciser</option>
+                    <option value="APPROVED">Approuvé</option>
+                    <option value="REJECTED">Refusé</option>
                   </select>
                   <button
                     type="button"
-                    onClick={() => void loadDrafts()}
-                    className="rounded-lg border border-nexora-border p-1.5 text-nexora-muted hover:text-white"
+                    onClick={() => void loadDrafts(false)}
+                    className="rounded-lg border border-nexora-border p-1.5 text-nexora-muted hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                     aria-label="Actualiser les brouillons"
                   >
-                    <RefreshCw className="h-3.5 w-3.5" />
+                    <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
                   </button>
                 </div>
               </div>
@@ -817,14 +965,14 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                         setSelectedDraft(item);
                         setLastApprovedResult(null);
                       }}
-                      className={`w-full rounded-xl border p-3 text-left transition ${
+                      className={`w-full rounded-xl border p-3 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70 ${
                         selectedDraft?.id === item.id
                           ? "border-nexora-cyan bg-nexora-panelSoft"
                           : "border-nexora-border bg-nexora-bg/60 hover:border-nexora-violet/50"
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <span className="text-xs font-semibold text-white line-clamp-1">
+                        <span className="line-clamp-1 text-xs font-semibold text-white">
                           {item.title}
                         </span>
                         <span
@@ -832,16 +980,19 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                             DRAFT_STATUS_BADGE[item.status] ?? ""
                           }`}
                         >
-                          {item.status}
+                          {DRAFT_STATUS_LABEL[item.status] ?? item.status}
                         </span>
                       </div>
                       <p className="mt-1 line-clamp-2 text-[11px] text-nexora-muted">
                         {item.ceo_request}
                       </p>
                       <div className="mt-2 flex flex-wrap gap-2 font-mono text-[10px] text-nexora-muted">
-                        <span>Complexité : {item.overall_complexity}</span>
+                        <span>
+                          Complexité :{" "}
+                          {COMPLEXITY_LABEL[item.overall_complexity] ?? item.overall_complexity}
+                        </span>
                         <span>· {item.analysis.proposed_missions?.length ?? 0} mission(s)</span>
-                        <span>· {item.selected_approved_skills.length} skill(s)</span>
+                        <span>· {item.selected_approved_skills.length} compétence(s)</span>
                       </div>
                     </button>
                   ))}
@@ -853,23 +1004,23 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
           {/* Colonne droite */}
           <section className="space-y-4 lg:col-span-7">
             {activeMode === "conversational" ? (
-              <div className="nexora-panel rounded-2xl p-5 space-y-4">
+              <div className="nexora-panel space-y-4 rounded-2xl p-5">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-nexora-border pb-3">
                   <div>
                     <h2 className="text-base font-semibold text-white">
                       {convDetail
                         ? convDetail.conversation.title
-                        : "Dialogue conversationnel avec Awa"}
+                        : "Dialogue guidé avec Awa"}
                     </h2>
                     <p className="font-mono text-[11px] text-nexora-muted">
                       {convDetail
-                        ? `État : ${convDetail.conversation.analysis_state} · ${convDetail.conversation.context_summary || "Contexte initialisé"}`
-                        : "Sélectionnez ou démarrez une conversation LLM pour dialoguer avec Awa."}
+                        ? `État : ${ANALYSIS_STATE_LABEL[convDetail.conversation.analysis_state] ?? convDetail.conversation.analysis_state} · ${convDetail.conversation.context_summary || "Contexte initialisé"}`
+                        : "Sélectionnez ou démarrez un dialogue pour affiner votre plan avec Awa."}
                     </p>
                   </div>
                   {convBusy ? (
-                    <span className="rounded-full border border-nexora-cyan/50 bg-nexora-cyan/10 px-3 py-1 font-mono text-[11px] text-nexora-cyan animate-pulse">
-                      Awa raisonne...
+                    <span className="animate-pulse rounded-full border border-nexora-cyan/50 bg-nexora-cyan/10 px-3 py-1 font-mono text-[11px] text-nexora-cyan">
+                      Awa analyse...
                     </span>
                   ) : null}
                 </div>
@@ -879,7 +1030,7 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                     <div className="max-h-72 space-y-3 overflow-y-auto pr-1">
                       {convDetail.messages.length === 0 ? (
                         <p className="text-xs text-nexora-muted">
-                          Envoyez votre premier message pour lancer l&apos;analyse conversationnelle.
+                          Envoyez votre premier message pour lancer l&apos;analyse guidée.
                         </p>
                       ) : (
                         convDetail.messages.map((m) => {
@@ -897,7 +1048,7 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                             >
                               <div className="flex items-center justify-between font-mono text-[10px]">
                                 <span className={isCeo ? "text-nexora-amber" : "text-nexora-cyan"}>
-                                  {isCeo ? "FOUNDER & CEO" : "AWA · PLANIFICATION LLM"}
+                                  {isCeo ? "FOUNDER & CEO" : "AWA · PLANIFICATION GUIDÉE"}
                                 </span>
                                 <div className="flex items-center gap-2">
                                   {turnLabel ? (
@@ -922,23 +1073,28 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                           );
                         })
                       )}
+                      <div ref={convEndRef} />
                     </div>
 
                     <div className="space-y-2 border-t border-nexora-border pt-3">
+                      <label htmlFor="planner-conv-reply" className="sr-only">
+                        Répondre ou affiner avec Awa
+                      </label>
                       <textarea
+                        id="planner-conv-reply"
                         aria-label="Répondre ou affiner avec Awa"
                         rows={2}
                         value={convReplyInput}
                         onChange={(e) => setConvReplyInput(e.target.value)}
-                        placeholder="Répondez aux questions d'Awa, corrigez un point ou demandez de modifier le périmètre..."
-                        className="w-full rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 text-xs text-white focus:border-nexora-cyan focus:outline-none"
+                        placeholder="Répondez aux questions d'Awa, corrigez un point ou ajustez le périmètre..."
+                        className="w-full rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 text-xs text-white focus:border-nexora-cyan focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                       />
                       <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
                           disabled={convBusy}
                           onClick={() => void sendConversationalTurn(false)}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-nexora-cyan/60 bg-nexora-cyan/15 px-3.5 py-2 font-mono text-xs text-nexora-cyan hover:bg-nexora-cyan/25 disabled:opacity-50"
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-nexora-cyan/60 bg-nexora-cyan/15 px-3.5 py-2 font-mono text-xs text-nexora-cyan hover:bg-nexora-cyan/25 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                         >
                           <Send className="h-3.5 w-3.5" />
                           Envoyer à Awa
@@ -947,7 +1103,7 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                           type="button"
                           disabled={convBusy}
                           onClick={() => void sendConversationalTurn(true)}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-nexora-violet/60 bg-nexora-violet/20 px-3.5 py-2 font-mono text-xs text-white hover:bg-nexora-violet/35 disabled:opacity-50"
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-nexora-violet/60 bg-nexora-violet/20 px-3.5 py-2 font-mono text-xs text-white hover:bg-nexora-violet/35 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                         >
                           <Sparkles className="h-3.5 w-3.5" />
                           Générer / Affiner le plan
@@ -964,7 +1120,7 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                 Sélectionnez un brouillon ou soumettez une demande pour inspecter le plan structuré d&apos;Awa.
               </div>
             ) : (
-              <div className="nexora-panel rounded-2xl p-5 space-y-5">
+              <div className="nexora-panel space-y-5 rounded-2xl p-5">
                 <div className="flex flex-wrap items-start justify-between gap-3 border-b border-nexora-border pb-4">
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -973,29 +1129,38 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                           DRAFT_STATUS_BADGE[selectedDraft.status] ?? ""
                         }`}
                       >
-                        {selectedDraft.status}
+                        {DRAFT_STATUS_LABEL[selectedDraft.status] ?? selectedDraft.status}
                       </span>
                       <span
                         className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] ${
                           COMPLEXITY_BADGE[selectedDraft.overall_complexity] ?? ""
                         }`}
                       >
-                        Complexité : {selectedDraft.overall_complexity}
+                        Complexité :{" "}
+                        {COMPLEXITY_LABEL[selectedDraft.overall_complexity] ??
+                          selectedDraft.overall_complexity}
                       </span>
                       <span className="rounded-full border border-nexora-border px-2.5 py-0.5 font-mono text-[11px] text-nexora-muted">
-                        Mode : {selectedDraft.planner_mode}
-                        {selectedDraft.model_name ? ` (${selectedDraft.model_name})` : ""} · Confiance{" "}
-                        {Math.round(selectedDraft.confidence_score * 100)}%
+                        Mode :{" "}
+                        {PLANNER_MODE_LABEL[selectedDraft.planner_mode] ??
+                          selectedDraft.planner_mode}
+                        {selectedDraft.model_name ? ` (${selectedDraft.model_name})` : ""} ·
+                        Confiance {Math.round(selectedDraft.confidence_score * 100)}%
                       </span>
                     </div>
-                    <h2 className="mt-2 text-lg font-semibold text-white">{selectedDraft.title}</h2>
+                    <h2 className="mt-2 text-lg font-semibold text-white">
+                      {selectedDraft.title}
+                    </h2>
                     <p className="mt-1 text-xs text-nexora-muted">{selectedDraft.ceo_request}</p>
                     <div className="mt-2 flex flex-wrap items-center gap-2 font-mono text-[10px] text-nexora-muted">
                       <span>
                         Créé le {new Date(selectedDraft.created_at).toLocaleString("fr-FR")}
                       </span>
                       {selectedDraft.turn_type ? (
-                        <span>· Tour : {TURN_TYPE_LABEL[selectedDraft.turn_type] ?? selectedDraft.turn_type}</span>
+                        <span>
+                          · Tour :{" "}
+                          {TURN_TYPE_LABEL[selectedDraft.turn_type] ?? selectedDraft.turn_type}
+                        </span>
                       ) : null}
                       {typeof selectedDraft.usage_stats?.total_tokens === "number" ? (
                         <span>· {selectedDraft.usage_stats.total_tokens} token(s)</span>
@@ -1007,7 +1172,7 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                             setActiveMode("conversational");
                             setSelectedConvId(selectedDraft.conversation_id);
                           }}
-                          className="rounded-lg border border-nexora-violet/50 px-2 py-0.5 text-nexora-violet hover:bg-nexora-violet/15"
+                          className="rounded-lg border border-nexora-violet/50 px-2 py-0.5 text-nexora-violet hover:bg-nexora-violet/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                         >
                           Ouvrir la conversation source →
                         </button>
@@ -1016,10 +1181,10 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                   </div>
                 </div>
 
-                {/* Explication & Incertitudes LLM */}
+                {/* Explication & Incertitudes */}
                 {selectedDraft.analysis.reasoning_explanation ||
                 (selectedDraft.analysis.uncertainties?.length ?? 0) > 0 ? (
-                  <div className="rounded-xl border border-nexora-violet/40 bg-nexora-violet/5 p-3.5 text-xs space-y-1.5">
+                  <div className="space-y-1.5 rounded-xl border border-nexora-violet/40 bg-nexora-violet/5 p-3.5 text-xs">
                     {selectedDraft.analysis.reasoning_explanation ? (
                       <p className="text-nexora-text">
                         <span className="font-mono text-nexora-violet">Décisions d&apos;Awa : </span>
@@ -1035,14 +1200,17 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                   </div>
                 ) : null}
 
-                {/* Clarification si demande ambiguë / incomplète */}
+                {/* Clarification */}
                 {selectedDraft.status === "NEEDS_CLARIFICATION" ? (
-                  <div className="rounded-xl border border-nexora-amber/50 bg-nexora-amber/10 p-4 space-y-2 text-xs">
+                  <div className="space-y-2 rounded-xl border border-nexora-amber/50 bg-nexora-amber/10 p-4 text-xs">
                     <p className="font-mono font-semibold text-nexora-amber">
-                      Évaluation : {selectedDraft.request_assessment} — Clarification requise avant planification
+                      Évaluation :{" "}
+                      {ASSESSMENT_LABEL[selectedDraft.request_assessment] ??
+                        selectedDraft.request_assessment}{" "}
+                      — Précisions requises avant planification
                     </p>
                     {selectedDraft.missing_information.length > 0 ? (
-                      <ul className="list-disc pl-5 text-nexora-text space-y-1">
+                      <ul className="list-disc space-y-1 pl-5 text-nexora-text">
                         {selectedDraft.missing_information.map((m, i) => (
                           <li key={i}>{m}</li>
                         ))}
@@ -1063,7 +1231,7 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                               <button
                                 type="button"
                                 onClick={() => handleAnswerClarification(q)}
-                                className="shrink-0 rounded-lg border border-nexora-cyan/50 bg-nexora-cyan/10 px-2.5 py-1 font-mono text-[10px] text-nexora-cyan hover:bg-nexora-cyan/20"
+                                className="shrink-0 rounded-lg border border-nexora-cyan/50 bg-nexora-cyan/10 px-2.5 py-1 font-mono text-[10px] text-nexora-cyan hover:bg-nexora-cyan/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                               >
                                 Répondre à cette question
                               </button>
@@ -1076,37 +1244,37 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                 ) : null}
 
                 {/* Objectifs, contraintes, livrables */}
-                <div className="grid gap-3 md:grid-cols-3 text-xs">
-                  <div className="rounded-xl border border-nexora-border bg-nexora-bg/60 p-3 space-y-1.5">
+                <div className="grid gap-3 text-xs md:grid-cols-3">
+                  <div className="space-y-1.5 rounded-xl border border-nexora-border bg-nexora-bg/60 p-3">
                     <p className="font-mono text-[11px] uppercase text-nexora-cyan">Objectifs</p>
                     {selectedDraft.objectives.length === 0 ? (
                       <p className="text-nexora-muted">Non extraits</p>
                     ) : (
-                      <ul className="list-disc pl-4 space-y-1 text-nexora-text">
+                      <ul className="list-disc space-y-1 pl-4 text-nexora-text">
                         {selectedDraft.objectives.map((obj, idx) => (
                           <li key={idx}>{obj}</li>
                         ))}
                       </ul>
                     )}
                   </div>
-                  <div className="rounded-xl border border-nexora-border bg-nexora-bg/60 p-3 space-y-1.5">
+                  <div className="space-y-1.5 rounded-xl border border-nexora-border bg-nexora-bg/60 p-3">
                     <p className="font-mono text-[11px] uppercase text-nexora-amber">Contraintes</p>
                     {selectedDraft.constraints.length === 0 ? (
                       <p className="text-nexora-muted">Aucune contrainte explicite</p>
                     ) : (
-                      <ul className="list-disc pl-4 space-y-1 text-nexora-text">
+                      <ul className="list-disc space-y-1 pl-4 text-nexora-text">
                         {selectedDraft.constraints.map((c, idx) => (
                           <li key={idx}>{c}</li>
                         ))}
                       </ul>
                     )}
                   </div>
-                  <div className="rounded-xl border border-nexora-border bg-nexora-bg/60 p-3 space-y-1.5">
+                  <div className="space-y-1.5 rounded-xl border border-nexora-border bg-nexora-bg/60 p-3">
                     <p className="font-mono text-[11px] uppercase text-nexora-emerald">Livrables</p>
                     {selectedDraft.deliverables.length === 0 ? (
                       <p className="text-nexora-muted">En attente</p>
                     ) : (
-                      <ul className="list-disc pl-4 space-y-1 text-nexora-text">
+                      <ul className="list-disc space-y-1 pl-4 text-nexora-text">
                         {selectedDraft.deliverables.map((d, idx) => (
                           <li key={idx}>{d}</li>
                         ))}
@@ -1115,15 +1283,15 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                   </div>
                 </div>
 
-                {/* Compétences & Skills APPROVED */}
-                <div className="rounded-xl border border-nexora-border bg-nexora-bg/60 p-4 space-y-2.5 text-xs">
+                {/* Compétences approuvées */}
+                <div className="space-y-2.5 rounded-xl border border-nexora-border bg-nexora-bg/60 p-4 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-1.5 font-mono uppercase text-nexora-emerald">
                       <ShieldCheck className="h-4 w-4" />
-                      Skills APPROVED sélectionnés ({selectedDraft.selected_approved_skills.length})
+                      Compétences approuvées ({selectedDraft.selected_approved_skills.length})
                     </span>
                     <span className="font-mono text-[11px] text-nexora-muted">
-                      Compétences : {selectedDraft.required_competencies.join(", ") || "générales"}
+                      Domaines : {selectedDraft.required_competencies.join(", ") || "généraux"}
                     </span>
                   </div>
 
@@ -1141,9 +1309,11 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                               <span className="text-nexora-emerald">{sk.score_total}/100</span>
                             </div>
                           </div>
-                          <p className="mt-1 text-[11px] text-nexora-muted">{sk.selection_reason}</p>
+                          <p className="mt-1 text-[11px] text-nexora-muted">
+                            {sk.selection_reason}
+                          </p>
                           <p className="mt-1 font-mono text-[10px] text-nexora-muted/80">
-                            SHA-256 : {sk.sha256_digest.slice(0, 12)}…
+                            Empreinte : {sk.sha256_digest?.slice(0, 12) ?? "—"}…
                           </p>
                         </div>
                       ))}
@@ -1151,65 +1321,88 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                   ) : null}
 
                   {selectedDraft.skill_gaps.length > 0 ? (
-                    <div className="rounded-lg border border-nexora-amber/40 bg-nexora-amber/10 p-2.5 text-[11px] text-nexora-amber space-y-1.5">
+                    <div className="space-y-1.5 rounded-lg border border-nexora-amber/40 bg-nexora-amber/10 p-2.5 text-[11px] text-nexora-amber">
                       {selectedDraft.skill_gaps.map((g, i) => (
                         <p key={i}>⚠ {g}</p>
                       ))}
                       <Link
                         href="/skills"
-                        className="inline-block font-mono text-[10px] underline text-nexora-cyan hover:text-white"
+                        className="inline-block font-mono text-[10px] text-nexora-cyan underline hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                       >
-                        Examiner et approuver des skills dans Skill Manager →
+                        Examiner et approuver des compétences →
                       </Link>
                     </div>
                   ) : null}
                 </div>
 
-                {/* Visualisation DAG des dépendances */}
+                {/* Visualisation DAG des vagues avec flèches de dépendance */}
                 {executionWaves.length > 0 ? (
-                  <div className="rounded-xl border border-nexora-border bg-nexora-bg/60 p-4 space-y-3 text-xs">
+                  <div className="space-y-3 rounded-xl border border-nexora-border bg-nexora-bg/60 p-4 text-xs">
                     <h3 className="flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-wider text-nexora-violet">
                       <GitBranch className="h-4 w-4" />
                       Graphe des dépendances ({executionWaves.length} vague(s) d&apos;exécution)
                     </h3>
-                    <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                    <div className="flex flex-col gap-2.5 overflow-x-auto pb-1 lg:flex-row lg:items-stretch">
                       {executionWaves.map((wave, waveIdx) => (
-                        <div
-                          key={waveIdx}
-                          className="rounded-lg border border-nexora-border/80 bg-[#0d0e1f] p-2.5 space-y-2"
-                        >
-                          <p className="font-mono text-[10px] uppercase text-nexora-violet">
-                            Vague {waveIdx + 1}
-                          </p>
-                          {wave.map((wm) => (
+                        <div key={waveIdx} className="flex flex-1 items-stretch gap-2">
+                          <div className="min-w-[175px] flex-1 space-y-2 rounded-lg border border-nexora-border/80 bg-[#0d0e1f] p-2.5">
+                            <p className="font-mono text-[10px] uppercase text-nexora-violet">
+                              Vague {waveIdx + 1}
+                            </p>
+                            {wave.map((wm) => (
+                              <div
+                                key={wm.ref_index}
+                                className="space-y-1 rounded-md border border-nexora-border/70 bg-nexora-bg/70 p-2"
+                              >
+                                <p className="font-mono text-[11px] font-semibold text-white">
+                                  #{wm.ref_index + 1} · {wm.assigned_agent_slug.toUpperCase()}
+                                </p>
+                                <p className="line-clamp-1 text-[11px] text-nexora-muted">
+                                  {wm.title}
+                                </p>
+                                {wm.depends_on_indices.length > 0 ? (
+                                  <p className="flex items-center gap-1 font-mono text-[10px] text-nexora-amber">
+                                    <svg
+                                      width="12"
+                                      height="10"
+                                      viewBox="0 0 12 10"
+                                      aria-hidden="true"
+                                      className="shrink-0"
+                                    >
+                                      <path
+                                        d="M11 5H2m0 0l3-3M2 5l3 3"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        strokeWidth="1.5"
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                      />
+                                    </svg>
+                                    {wm.depends_on_indices.map((d) => `#${d + 1}`).join(", ")}
+                                  </p>
+                                ) : (
+                                  <p className="font-mono text-[10px] text-nexora-emerald">
+                                    Démarrage immédiat
+                                  </p>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                          {waveIdx < executionWaves.length - 1 ? (
                             <div
-                              key={wm.ref_index}
-                              className="rounded-md border border-nexora-border/70 bg-nexora-bg/70 p-2 space-y-1"
+                              className="flex shrink-0 items-center justify-center text-nexora-violet/70"
+                              aria-hidden="true"
                             >
-                              <p className="font-mono text-[11px] font-semibold text-white">
-                                #{wm.ref_index + 1} · {wm.assigned_agent_slug.toUpperCase()}
-                              </p>
-                              <p className="line-clamp-1 text-[11px] text-nexora-muted">
-                                {wm.title}
-                              </p>
-                              {wm.depends_on_indices.length > 0 ? (
-                                <p className="font-mono text-[10px] text-nexora-amber">
-                                  ← {wm.depends_on_indices.map((d) => `#${d + 1}`).join(", ")}
-                                </p>
-                              ) : (
-                                <p className="font-mono text-[10px] text-nexora-emerald">
-                                  Démarrage immédiat
-                                </p>
-                              )}
+                              <ArrowRight className="h-4 w-4 rotate-90 lg:rotate-0" />
                             </div>
-                          ))}
+                          ) : null}
                         </div>
                       ))}
                     </div>
                   </div>
                 ) : null}
 
-                {/* Décomposition en missions, sous-tâches et dépendances */}
+                {/* Décomposition en missions */}
                 <div className="space-y-3">
                   <h3 className="flex items-center gap-1.5 font-mono text-xs uppercase tracking-wider text-nexora-cyan">
                     <Layers className="h-4 w-4" />
@@ -1219,7 +1412,7 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                   {(selectedDraft.analysis.proposed_missions ?? []).map((m) => (
                     <div
                       key={m.ref_index}
-                      className="rounded-xl border border-nexora-border bg-nexora-bg/60 p-4 text-xs space-y-2.5"
+                      className="space-y-2.5 rounded-xl border border-nexora-border bg-nexora-bg/60 p-4 text-xs"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="font-semibold text-white">
@@ -1231,7 +1424,8 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                           </span>
                           {m.complexity ? (
                             <span className="rounded-full border border-nexora-border px-2 py-0.5 text-nexora-muted">
-                              {m.complexity} ({m.estimated_effort ?? "standard"})
+                              {COMPLEXITY_LABEL[m.complexity] ?? m.complexity} (
+                              {m.estimated_effort ?? "standard"})
                             </span>
                           ) : null}
                           {m.requires_ceo_approval ? (
@@ -1246,7 +1440,7 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                         <p className="text-[11px] text-nexora-muted">{m.description}</p>
                       ) : null}
                       {m.expected_deliverables.length > 0 || m.acceptance_criteria.length > 0 ? (
-                        <div className="grid gap-2 sm:grid-cols-2 text-[11px]">
+                        <div className="grid gap-2 text-[11px] sm:grid-cols-2">
                           {m.expected_deliverables.length > 0 ? (
                             <div className="rounded-lg border border-nexora-border/60 p-2">
                               <span className="font-mono text-[10px] uppercase text-nexora-emerald">
@@ -1293,9 +1487,12 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                         </p>
                       ) : null}
                       {m.subtasks.length > 0 ? (
-                        <div className="ml-3 border-l border-nexora-border pl-3 space-y-1.5">
+                        <div className="ml-3 space-y-1.5 border-l border-nexora-border pl-3">
                           {m.subtasks.map((sub) => (
-                            <div key={sub.ref_index} className="text-[11px] text-nexora-muted space-y-0.5">
+                            <div
+                              key={sub.ref_index}
+                              className="space-y-0.5 text-[11px] text-nexora-muted"
+                            >
                               <p>
                                 • <span className="font-medium text-white">{sub.title}</span>{" "}
                                 <span className="font-mono text-[10px] text-nexora-cyan">
@@ -1317,7 +1514,7 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                               ) : null}
                               {(sub.selected_skills?.length ?? 0) > 0 ? (
                                 <p className="pl-3 font-mono text-[10px] text-nexora-emerald">
-                                  Skills : {sub.selected_skills?.map((s) => s.slug).join(", ")}
+                                  Compétences : {sub.selected_skills?.map((s) => s.slug).join(", ")}
                                 </p>
                               ) : null}
                             </div>
@@ -1328,17 +1525,22 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                   ))}
                 </div>
 
-                {/* Actions CEO (Validation / Refus) */}
+                {/* Actions CEO */}
                 <div className="space-y-3 border-t border-nexora-border pt-4">
-                  <label className="block font-mono text-[11px] uppercase text-nexora-muted">
-                    Motif de décision CEO
+                  <label
+                    htmlFor="awa-decision-reason"
+                    className="block font-mono text-[11px] uppercase text-nexora-muted"
+                  >
+                    Motif de décision CEO (obligatoire pour un refus)
                   </label>
                   <input
+                    id="awa-decision-reason"
                     type="text"
                     aria-label="Motif de décision CEO"
                     value={decisionReason}
                     onChange={(e) => setDecisionReason(e.target.value)}
-                    className="w-full rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 text-xs text-white"
+                    placeholder="Saisissez votre justification (ex : alignement validé, ou raison précise du refus)..."
+                    className="w-full rounded-xl border border-nexora-border bg-[#0d0e1f] px-3 py-2 text-xs text-white focus:border-nexora-cyan focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                   />
 
                   {selectedDraft.status === "PENDING_CEO_APPROVAL" ? (
@@ -1346,10 +1548,8 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                       <button
                         type="button"
                         disabled={decisionBusy}
-                        onClick={() =>
-                          setPendingDecision({ draftId: selectedDraft.id, action: "approve" })
-                        }
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-nexora-emerald/60 bg-nexora-emerald/15 px-4 py-2 font-mono text-xs font-medium text-nexora-emerald hover:bg-nexora-emerald/25 disabled:opacity-50"
+                        onClick={() => requestDecision(selectedDraft.id, "approve")}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-nexora-emerald/60 bg-nexora-emerald/15 px-4 py-2 font-mono text-xs font-medium text-nexora-emerald hover:bg-nexora-emerald/25 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                       >
                         <CheckCircle2 className="h-4 w-4" />
                         Approuver le brouillon (CEO)
@@ -1357,10 +1557,8 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                       <button
                         type="button"
                         disabled={decisionBusy}
-                        onClick={() =>
-                          setPendingDecision({ draftId: selectedDraft.id, action: "reject" })
-                        }
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-nexora-pink/60 bg-nexora-pink/15 px-4 py-2 font-mono text-xs font-medium text-nexora-pink hover:bg-nexora-pink/25 disabled:opacity-50"
+                        onClick={() => requestDecision(selectedDraft.id, "reject")}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-nexora-pink/60 bg-nexora-pink/15 px-4 py-2 font-mono text-xs font-medium text-nexora-pink hover:bg-nexora-pink/25 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                       >
                         <XCircle className="h-4 w-4" />
                         Refuser le brouillon (CEO)
@@ -1369,29 +1567,32 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                   ) : selectedDraft.status === "NEEDS_CLARIFICATION" ? (
                     <div className="flex flex-wrap items-center gap-3">
                       <span className="font-mono text-xs text-nexora-amber">
-                        Soumettez une demande clarifiée ou répondez dans la conversation pour générer un plan approuvable.
+                        Soumettez une demande clarifiée ou répondez dans le dialogue pour générer un plan approuvable.
                       </span>
                       <button
                         type="button"
                         disabled={decisionBusy}
-                        onClick={() =>
-                          setPendingDecision({ draftId: selectedDraft.id, action: "reject" })
-                        }
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-nexora-pink/60 bg-nexora-pink/15 px-3 py-1.5 font-mono text-xs text-nexora-pink"
+                        onClick={() => requestDecision(selectedDraft.id, "reject")}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-nexora-pink/60 bg-nexora-pink/15 px-3 py-1.5 font-mono text-xs text-nexora-pink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                       >
                         <XCircle className="h-3.5 w-3.5" />
                         Classer / Refuser
                       </button>
                     </div>
                   ) : (
-                    <div className="rounded-xl border border-nexora-border bg-nexora-bg/60 p-3 text-xs space-y-1">
+                    <div className="space-y-1 rounded-xl border border-nexora-border bg-nexora-bg/60 p-3 text-xs">
                       <p className="font-mono text-nexora-muted">
-                        Décision enregistrée ({selectedDraft.status}) : {selectedDraft.review_reason}
+                        Décision enregistrée (
+                        {DRAFT_STATUS_LABEL[selectedDraft.status] ?? selectedDraft.status}) :{" "}
+                        {selectedDraft.review_reason || "—"}
                       </p>
                       {selectedDraft.created_mission_ids.length > 0 ? (
                         <p className="font-mono text-nexora-emerald">
-                          {selectedDraft.created_mission_ids.length} mission(s) persistée(s) sans exécution automatique.{" "}
-                          <Link href="/missions" className="underline text-nexora-cyan">
+                          {selectedDraft.created_mission_ids.length} mission(s) créée(s) sans exécution automatique.{" "}
+                          <Link
+                            href="/missions"
+                            className="text-nexora-cyan underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
+                          >
                             Voir les missions →
                           </Link>
                         </p>
@@ -1400,18 +1601,18 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
                   )}
 
                   {lastApprovedResult ? (
-                    <div className="rounded-xl border border-nexora-emerald/40 bg-nexora-emerald/5 p-3 text-xs space-y-1">
+                    <div className="space-y-1 rounded-xl border border-nexora-emerald/40 bg-nexora-emerald/5 p-3 text-xs">
                       <p className="font-mono text-nexora-emerald">
-                        Missions créées (statut initial planifié, aucune exécution runtime lancée) :
+                        Missions créées (aucune exécution automatique lancée) :
                       </p>
                       <div className="flex flex-wrap gap-2 pt-1">
                         {lastApprovedResult.created_missions.map((m) => (
                           <Link
                             key={m.id}
                             href={`/missions/${m.id}`}
-                            className="rounded-lg border border-nexora-cyan/40 px-2.5 py-1 font-mono text-[11px] text-nexora-cyan hover:bg-nexora-cyan/10"
+                            className="rounded-lg border border-nexora-cyan/40 px-2.5 py-1 font-mono text-[11px] text-nexora-cyan hover:bg-nexora-cyan/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                           >
-                            {m.title} ({m.status})
+                            {m.title}
                           </Link>
                         ))}
                       </div>
@@ -1433,8 +1634,8 @@ export function AwaPlannerView({ userEmail }: AwaPlannerViewProps) {
         }
         description={
           pendingDecision?.action === "approve"
-            ? `Les missions et sous-tâches seront créées en PostgreSQL avec projection des skills APPROVED, sans aucune exécution automatique. Motif : "${decisionReason}".`
-            : `Le brouillon sera marqué REJECTED et aucune mission ne sera créée. Motif : "${decisionReason}".`
+            ? `Les missions et sous-tâches seront créées avec projection des compétences approuvées, sans exécution automatique. Motif : "${decisionReason.trim() || "Plan validé par le CEO."}".`
+            : `Le brouillon sera marqué refusé et aucune mission ne sera créée. Motif : "${decisionReason.trim()}".`
         }
         confirmLabel={
           pendingDecision?.action === "approve"

@@ -9,10 +9,12 @@ import {
   ShieldAlert,
   XCircle,
 } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { AppShell } from "@/components/AppShell";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useNexoraEvents } from "@/hooks/useNexoraEvents";
 import { ApiError, apiRequest } from "@/lib/api-client";
 import type {
@@ -35,22 +37,69 @@ const STATUS_BADGE: Record<string, string> = {
   CANCELLED: "border-nexora-border bg-nexora-bg/60 text-nexora-muted",
 };
 
+const STATUS_LABEL: Record<string, string> = {
+  PENDING: "En attente",
+  APPROVED: "Approuvée",
+  REJECTED: "Rejetée",
+  CANCELLED: "Annulée",
+};
+
+const REQUEST_TYPE_LABEL: Record<string, string> = {
+  collaboration: "Collaboration inter-équipes",
+  collaboration_approval: "Validation de collaboration",
+  mission_approval: "Validation de mission",
+  mission_execution: "Autorisation d'exécution",
+  skill_approval: "Validation de compétence",
+  budget_override: "Dérogation budgétaire",
+};
+
+const MISSION_STATUS_LABEL: Record<string, string> = {
+  draft: "Brouillon",
+  planned: "Planifiée",
+  awaiting_approval: "Validation CEO",
+  queued: "En file",
+  running: "En cours",
+  blocked: "Bloquée",
+  review: "En revue",
+  completed: "Terminée",
+  failed: "Échouée",
+  cancelled: "Annulée",
+};
+
+function formatPayloadKey(key: string): string {
+  return key.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+}
+
+function formatPayloadValue(value: unknown): string {
+  if (typeof value === "boolean") return value ? "Oui" : "Non";
+  if (value === null || value === undefined) return "—";
+  if (typeof value === "string" || typeof value === "number") return String(value);
+  if (Array.isArray(value)) return value.map((item) => formatPayloadValue(item)).join(", ") || "—";
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
 export function GovernanceView({ userEmail }: GovernanceViewProps) {
   const router = useRouter();
   const routerRef = useRef(router);
   routerRef.current = router;
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [requests, setRequests] = useState<GovernanceListResponse | null>(null);
   const [missions, setMissions] = useState<MissionListResponse | null>(null);
   const [selected, setSelected] = useState<GovernanceRequestItem | null>(null);
   const [statusFilter, setStatusFilter] = useState("");
-  const [decisionReason, setDecisionReason] = useState(
-    "Décision souveraine du CEO fondée sur l'audit Phase 5.",
-  );
+  const [page, setPage] = useState(1);
+  // Audit integrity: never prefill CEO decision or mission reasons!
+  const [decisionReason, setDecisionReason] = useState("");
   const [missionId, setMissionId] = useState("");
-  const [missionReason, setMissionReason] = useState(
-    "Action de gouvernance CEO sur la préparation de la mission.",
-  );
+  const [missionReason, setMissionReason] = useState("");
+
+  const [confirmCancelMissionOpen, setConfirmCancelMissionOpen] = useState(false);
+  const [confirmRejectOpen, setConfirmRejectOpen] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -66,35 +115,38 @@ export function GovernanceView({ userEmail }: GovernanceViewProps) {
     setError(err instanceof ApiError ? err.message : fallback);
   }, []);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    const params = new URLSearchParams();
-    if (statusFilter) params.set("status", statusFilter);
-    const qs = params.toString();
-    try {
-      const [reqRes, missionRes] = await Promise.all([
-        apiRequest<GovernanceListResponse>(
-          qs ? `/api/governance/requests?${qs}` : "/api/governance/requests",
-        ),
-        apiRequest<MissionListResponse>("/api/missions"),
-      ]);
-      setRequests(reqRes);
-      setMissions(missionRes);
-      setMissionId((current) => current || missionRes.items[0]?.id || "");
-      setSelected((current) => {
-        if (!current) return null;
-        return reqRes.items.find((item) => item.id === current.id) ?? null;
-      });
-    } catch (err) {
-      handleAuthError(err, "Impossible de charger la gouvernance.");
-    } finally {
-      setLoading(false);
-    }
-  }, [handleAuthError, statusFilter]);
+  const loadAll = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      setError(null);
+      const params = new URLSearchParams({ page: String(page), page_size: "15" });
+      if (statusFilter) params.set("status", statusFilter);
+      try {
+        const [reqRes, missionRes] = await Promise.all([
+          apiRequest<GovernanceListResponse>(`/api/governance/requests?${params.toString()}`),
+          apiRequest<MissionListResponse>("/api/missions"),
+        ]);
+        setRequests(reqRes);
+        setMissions(missionRes);
+        setMissionId((current) => current || missionRes.items[0]?.id || "");
+        setSelected((current) => {
+          if (!current) return null;
+          return reqRes.items.find((item) => item.id === current.id) ?? current;
+        });
+      } catch (err) {
+        handleAuthError(err, "Impossible de charger la gouvernance.");
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [handleAuthError, page, statusFilter],
+  );
 
   useEffect(() => {
-    void loadAll();
+    void loadAll(false);
+    return () => {
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    };
   }, [loadAll]);
 
   const handleEvent = useCallback(
@@ -105,7 +157,10 @@ export function GovernanceView({ userEmail }: GovernanceViewProps) {
         event.type === "mission.cancelled" ||
         event.type === "mission.status_changed"
       ) {
-        void loadAll();
+        if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = setTimeout(() => {
+          void loadAll(true);
+        }, 300);
       }
     },
     [loadAll],
@@ -116,11 +171,13 @@ export function GovernanceView({ userEmail }: GovernanceViewProps) {
     onEvent: handleEvent,
   });
 
-  async function handleDecision(requestId: string, decision: "approve" | "reject") {
+  async function executeDecision(requestId: string, decision: "approve" | "reject") {
     setError(null);
     setNotice(null);
-    if (decisionReason.trim().length < 2) {
-      setError("Une raison de décision est obligatoire.");
+    const trimmed = decisionReason.trim();
+    if (decision === "reject" && trimmed.length < 3) {
+      setError("Un motif explicite (3 caractères min.) est obligatoire pour rejeter.");
+      setConfirmRejectOpen(false);
       return;
     }
     setBusy(true);
@@ -129,32 +186,39 @@ export function GovernanceView({ userEmail }: GovernanceViewProps) {
         `/api/governance/requests/${requestId}/decision`,
         {
           method: "POST",
-          body: { decision, reason: decisionReason.trim() },
+          body: { decision, reason: trimmed || "Approuvé par le CEO." },
         },
       );
+      setDecisionReason("");
+      setConfirmRejectOpen(false);
+      setSelected(res.request);
       setNotice(
         `Demande ${res.request.status === "APPROVED" ? "approuvée" : "rejetée"} par le CEO` +
           (res.collaboration_status
-            ? ` — collaboration associée : ${res.collaboration_status}.`
+            ? ` — collaboration associée : ${STATUS_LABEL[res.collaboration_status] ?? res.collaboration_status}.`
             : "."),
       );
-      await loadAll();
+      await loadAll(true);
     } catch (err) {
+      setConfirmRejectOpen(false);
       handleAuthError(err, "Décision de gouvernance impossible.");
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleMissionAction(action: "block" | "unblock" | "cancel") {
+  async function executeMissionAction(action: "block" | "unblock" | "cancel") {
     setError(null);
     setNotice(null);
     if (!missionId) {
       setError("Sélectionnez une mission.");
+      setConfirmCancelMissionOpen(false);
       return;
     }
-    if (missionReason.trim().length < 2) {
-      setError("Une raison de gouvernance est obligatoire.");
+    const trimmed = missionReason.trim();
+    if ((action === "block" || action === "cancel") && trimmed.length < 3) {
+      setError("Un motif explicite (3 caractères min.) est obligatoire pour bloquer ou annuler.");
+      setConfirmCancelMissionOpen(false);
       return;
     }
     setBusy(true);
@@ -163,14 +227,17 @@ export function GovernanceView({ userEmail }: GovernanceViewProps) {
         `/api/governance/missions/${missionId}/${action}`,
         {
           method: "POST",
-          body: { reason: missionReason.trim() },
+          body: { reason: trimmed || "Déblocage validé par le CEO." },
         },
       );
+      setMissionReason("");
+      setConfirmCancelMissionOpen(false);
       setNotice(
-        `Mission ${res.mission_id} : ${res.previous_status} → ${res.new_status} (aucune exécution déclenchée).`,
+        `Mission #${res.mission_id.slice(0, 8)} : ${MISSION_STATUS_LABEL[res.previous_status] ?? res.previous_status} → ${MISSION_STATUS_LABEL[res.new_status] ?? res.new_status}.`,
       );
-      await loadAll();
+      await loadAll(true);
     } catch (err) {
+      setConfirmCancelMissionOpen(false);
       handleAuthError(err, "Action de gouvernance impossible.");
     } finally {
       setBusy(false);
@@ -178,6 +245,8 @@ export function GovernanceView({ userEmail }: GovernanceViewProps) {
   }
 
   const counts = requests?.counts_by_status ?? {};
+  const totalPages = requests ? Math.max(1, Math.ceil(requests.total / requests.page_size)) : 1;
+  const payloadEntries = selected ? Object.entries(selected.payload ?? {}) : [];
 
   return (
     <AppShell userEmail={userEmail} sseStatus={sseStatus} onReconnectSse={reconnect}>
@@ -185,22 +254,21 @@ export function GovernanceView({ userEmail }: GovernanceViewProps) {
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <p className="font-mono text-xs uppercase tracking-[0.2em] text-nexora-cyan">
-              Phase 5 · Gouvernance CEO
+              Autorité souveraine · Direction
             </p>
             <h1 className="mt-1 flex items-center gap-2 text-2xl font-semibold text-white">
               <Scale className="h-5 w-5 text-nexora-emerald" />
-              Décisions et audit de gouvernance
+              Décisions et gouvernance CEO
             </h1>
             <p className="mt-1 text-xs text-nexora-muted">
-              Seul le CEO peut approuver, rejeter, bloquer, débloquer ou annuler. Chaque décision
-              est persistée, auditée et diffusée en temps réel — sans exécution de mission.
+              Examinez le contexte complet de chaque demande avant d&apos;approuver, rejeter, bloquer ou annuler.
             </p>
           </div>
           <button
             type="button"
-            onClick={() => void loadAll()}
+            onClick={() => void loadAll(false)}
             disabled={loading || busy}
-            className="inline-flex items-center gap-2 rounded-xl border border-nexora-border bg-nexora-panel px-4 py-2 font-mono text-xs text-nexora-muted hover:text-white disabled:opacity-50"
+            className="inline-flex items-center gap-2 rounded-xl border border-nexora-border bg-nexora-panel px-4 py-2 font-mono text-xs text-nexora-muted hover:text-white disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             Actualiser
@@ -210,9 +278,7 @@ export function GovernanceView({ userEmail }: GovernanceViewProps) {
         <div className="flex items-start gap-2 rounded-xl border border-nexora-pink/40 bg-nexora-pink/10 px-4 py-3 text-xs text-nexora-pink">
           <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
           <p>
-            Aucun agent ni utilisateur non-CEO ne peut s&apos;auto-approuver. Les décisions sont
-            contrôlées côté backend et les rôles/permissions ne sont jamais modifiables via un
-            message ou une collaboration.
+            Aucun agent ni compte non-CEO ne peut s&apos;auto-approuver. Toutes les décisions sont vérifiées côté serveur et conservées dans le journal d&apos;audit.
           </p>
         </div>
 
@@ -258,14 +324,17 @@ export function GovernanceView({ userEmail }: GovernanceViewProps) {
               <select
                 aria-label="Filtrer les demandes par statut"
                 value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
-                className="rounded-lg border border-nexora-border bg-nexora-bg px-2.5 py-1.5 text-xs text-white"
+                onChange={(e) => {
+                  setPage(1);
+                  setStatusFilter(e.target.value);
+                }}
+                className="rounded-lg border border-nexora-border bg-nexora-bg px-2.5 py-1.5 text-xs text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
               >
                 <option value="">Tous statuts</option>
-                <option value="PENDING">PENDING</option>
-                <option value="APPROVED">APPROVED</option>
-                <option value="REJECTED">REJECTED</option>
-                <option value="CANCELLED">CANCELLED</option>
+                <option value="PENDING">En attente</option>
+                <option value="APPROVED">Approuvée</option>
+                <option value="REJECTED">Rejetée</option>
+                <option value="CANCELLED">Annulée</option>
               </select>
             </div>
 
@@ -282,7 +351,7 @@ export function GovernanceView({ userEmail }: GovernanceViewProps) {
                     key={item.id}
                     type="button"
                     onClick={() => setSelected(item)}
-                    className={`w-full rounded-xl border p-3 text-left transition ${
+                    className={`w-full rounded-xl border p-3 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70 ${
                       selected?.id === item.id
                         ? "border-nexora-cyan bg-nexora-panelSoft"
                         : "border-nexora-border bg-nexora-bg/60 hover:border-nexora-violet/50"
@@ -290,14 +359,14 @@ export function GovernanceView({ userEmail }: GovernanceViewProps) {
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-mono text-xs font-semibold text-white">
-                        {item.request_type}
+                        {REQUEST_TYPE_LABEL[item.request_type.toLowerCase()] ?? item.request_type}
                       </span>
                       <span
                         className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${
                           STATUS_BADGE[item.status] ?? STATUS_BADGE.PENDING
                         }`}
                       >
-                        {item.status}
+                        {STATUS_LABEL[item.status] ?? item.status}
                       </span>
                     </div>
                     <p className="mt-1 text-xs text-nexora-muted">
@@ -312,60 +381,126 @@ export function GovernanceView({ userEmail }: GovernanceViewProps) {
                 ))}
               </div>
             )}
+
+            {/* Pagination */}
+            <div className="flex items-center justify-between border-t border-nexora-border pt-3 font-mono text-xs text-nexora-muted">
+              <span>
+                Page {requests?.page ?? page} / {totalPages} ({requests?.total ?? 0} demandes)
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="rounded-lg border border-nexora-border px-3 py-1 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
+                >
+                  Précédent
+                </button>
+                <button
+                  type="button"
+                  disabled={page >= totalPages}
+                  onClick={() => setPage((p) => p + 1)}
+                  className="rounded-lg border border-nexora-border px-3 py-1 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
+                >
+                  Suivant
+                </button>
+              </div>
+            </div>
           </section>
 
           <div className="space-y-6">
             <section className="nexora-panel space-y-3 rounded-2xl p-4">
               <h2 className="font-mono text-xs uppercase tracking-wider text-nexora-muted">
-                Décision CEO sur la demande sélectionnée
+                Détail &amp; Décision CEO
               </h2>
               {!selected ? (
                 <p className="py-8 text-center text-xs text-nexora-muted">
-                  Sélectionnez une demande pour l&apos;approuver ou la rejeter.
+                  Sélectionnez une demande pour inspecter son contenu avant décision.
                 </p>
               ) : (
                 <>
-                  <div className="rounded-xl border border-nexora-border bg-nexora-bg/60 p-3 text-xs">
+                  <div className="space-y-2 rounded-xl border border-nexora-border bg-nexora-bg/60 p-3 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-mono font-semibold text-white">
-                        {selected.request_type}
+                        {REQUEST_TYPE_LABEL[selected.request_type.toLowerCase()] ??
+                          selected.request_type}
                       </span>
                       <span
                         className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${
                           STATUS_BADGE[selected.status] ?? STATUS_BADGE.PENDING
                         }`}
                       >
-                        {selected.status}
+                        {STATUS_LABEL[selected.status] ?? selected.status}
                       </span>
                     </div>
-                    <p className="mt-1 text-nexora-muted">
+                    <p className="text-nexora-muted">
                       {selected.mission_title ?? "Mission non liée"} — {selected.reason}
                     </p>
+                    <p className="font-mono text-[10px] text-nexora-muted">
+                      Créée le {new Date(selected.created_at).toLocaleString("fr-FR")}
+                      {selected.decided_at
+                        ? ` · Tranchée le ${new Date(selected.decided_at).toLocaleString("fr-FR")}`
+                        : ""}
+                    </p>
                     {selected.collaboration_request_id ? (
-                      <p className="mt-1 font-mono text-[10px] text-nexora-cyan">
-                        Collaboration: {selected.collaboration_request_id}
+                      <p className="font-mono text-[10px] text-nexora-cyan">
+                        Liée à :{" "}
+                        <Link
+                          href="/collaboration"
+                          className="underline hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
+                        >
+                          Collaboration #{selected.collaboration_request_id.slice(0, 8)} →
+                        </Link>
                       </p>
                     ) : null}
                     {selected.status === "PENDING" ? (
-                      <p className="mt-2 flex items-center gap-1 text-[10px] text-nexora-amber">
+                      <p className="flex items-center gap-1 text-[10px] text-nexora-amber">
                         <AlertTriangle className="h-3 w-3" />
-                        Approbation CEO requise avant toute acceptation de collaboration.
+                        Vérifiez attentivement les éléments ci-dessous avant de valider.
                       </p>
                     ) : null}
                   </div>
+
+                  {/* Contenu détaillé de la demande (payload lisible) */}
+                  <div className="space-y-1.5 rounded-xl border border-nexora-cyan/30 bg-[#0d1120] p-3 text-xs">
+                    <p className="font-mono text-[10px] uppercase tracking-wider text-nexora-cyan">
+                      Détails soumis pour validation
+                    </p>
+                    {payloadEntries.length === 0 ? (
+                      <p className="text-nexora-muted">Aucun détail complémentaire fourni.</p>
+                    ) : (
+                      <dl className="grid gap-1.5">
+                        {payloadEntries.map(([key, value]) => (
+                          <div
+                            key={key}
+                            className="flex flex-wrap justify-between gap-2 rounded-lg border border-nexora-border/60 bg-nexora-bg/60 px-2.5 py-1.5"
+                          >
+                            <dt className="font-mono text-[11px] text-nexora-muted">
+                              {formatPayloadKey(key)}
+                            </dt>
+                            <dd className="max-w-[260px] break-words text-right text-[11px] text-white">
+                              {formatPayloadValue(value)}
+                            </dd>
+                          </div>
+                        ))}
+                      </dl>
+                    )}
+                  </div>
+
                   <textarea
                     aria-label="Raison de la décision CEO"
                     value={decisionReason}
                     onChange={(e) => setDecisionReason(e.target.value)}
                     rows={2}
-                    className="w-full rounded-lg border border-nexora-border bg-nexora-bg px-2.5 py-1.5 text-xs text-white"
+                    placeholder="Saisissez votre motivation (obligatoire pour rejeter)..."
+                    className="w-full rounded-lg border border-nexora-border bg-nexora-bg px-2.5 py-1.5 text-xs text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                   />
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
                       disabled={busy || selected.status !== "PENDING"}
-                      onClick={() => void handleDecision(selected.id, "approve")}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-nexora-emerald/60 bg-nexora-emerald/10 px-3 py-1.5 font-mono text-xs text-nexora-emerald hover:bg-nexora-emerald/20 disabled:opacity-50"
+                      onClick={() => void executeDecision(selected.id, "approve")}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-nexora-emerald/60 bg-nexora-emerald/10 px-3 py-1.5 font-mono text-xs text-nexora-emerald hover:bg-nexora-emerald/20 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                     >
                       <CheckCircle2 className="h-3.5 w-3.5" />
                       Approuver (CEO)
@@ -373,8 +508,17 @@ export function GovernanceView({ userEmail }: GovernanceViewProps) {
                     <button
                       type="button"
                       disabled={busy || selected.status !== "PENDING"}
-                      onClick={() => void handleDecision(selected.id, "reject")}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-nexora-pink/60 bg-nexora-pink/10 px-3 py-1.5 font-mono text-xs text-nexora-pink hover:bg-nexora-pink/20 disabled:opacity-50"
+                      onClick={() => {
+                        setError(null);
+                        if (decisionReason.trim().length < 3) {
+                          setError(
+                            "Un motif explicite (3 caractères min.) est obligatoire pour rejeter.",
+                          );
+                          return;
+                        }
+                        setConfirmRejectOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-nexora-pink/60 bg-nexora-pink/10 px-3 py-1.5 font-mono text-xs text-nexora-pink hover:bg-nexora-pink/20 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                     >
                       <XCircle className="h-3.5 w-3.5" />
                       Rejeter (CEO)
@@ -392,12 +536,12 @@ export function GovernanceView({ userEmail }: GovernanceViewProps) {
                 aria-label="Mission à gouverner"
                 value={missionId}
                 onChange={(e) => setMissionId(e.target.value)}
-                className="w-full rounded-lg border border-nexora-border bg-nexora-bg px-2.5 py-1.5 text-xs text-white"
+                className="w-full rounded-lg border border-nexora-border bg-nexora-bg px-2.5 py-1.5 text-xs text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
               >
                 <option value="">Sélectionner une mission</option>
                 {(missions?.items ?? []).map((mission) => (
                   <option key={mission.id} value={mission.id}>
-                    {mission.title} ({mission.status})
+                    {mission.title} ({MISSION_STATUS_LABEL[mission.status] ?? mission.status})
                   </option>
                 ))}
               </select>
@@ -405,30 +549,40 @@ export function GovernanceView({ userEmail }: GovernanceViewProps) {
                 aria-label="Raison de l'action CEO sur la mission"
                 value={missionReason}
                 onChange={(e) => setMissionReason(e.target.value)}
-                className="w-full rounded-lg border border-nexora-border bg-nexora-bg px-2.5 py-1.5 text-xs text-white"
+                placeholder="Motif de l'intervention (obligatoire pour bloquer / annuler)"
+                className="w-full rounded-lg border border-nexora-border bg-nexora-bg px-2.5 py-1.5 text-xs text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
               />
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
                   disabled={busy || !missionId}
-                  onClick={() => void handleMissionAction("block")}
-                  className="rounded-lg border border-nexora-amber/60 bg-nexora-amber/10 px-3 py-1.5 font-mono text-xs text-nexora-amber hover:bg-nexora-amber/20 disabled:opacity-50"
+                  onClick={() => void executeMissionAction("block")}
+                  className="rounded-lg border border-nexora-amber/60 bg-nexora-amber/10 px-3 py-1.5 font-mono text-xs text-nexora-amber hover:bg-nexora-amber/20 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                 >
                   Bloquer
                 </button>
                 <button
                   type="button"
                   disabled={busy || !missionId}
-                  onClick={() => void handleMissionAction("unblock")}
-                  className="rounded-lg border border-nexora-cyan/60 bg-nexora-cyan/10 px-3 py-1.5 font-mono text-xs text-nexora-cyan hover:bg-nexora-cyan/20 disabled:opacity-50"
+                  onClick={() => void executeMissionAction("unblock")}
+                  className="rounded-lg border border-nexora-cyan/60 bg-nexora-cyan/10 px-3 py-1.5 font-mono text-xs text-nexora-cyan hover:bg-nexora-cyan/20 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                 >
-                  Débloquer (préparation)
+                  Débloquer
                 </button>
                 <button
                   type="button"
                   disabled={busy || !missionId}
-                  onClick={() => void handleMissionAction("cancel")}
-                  className="inline-flex items-center gap-1 rounded-lg border border-nexora-pink/60 bg-nexora-pink/10 px-3 py-1.5 font-mono text-xs text-nexora-pink hover:bg-nexora-pink/20 disabled:opacity-50"
+                  onClick={() => {
+                    setError(null);
+                    if (missionReason.trim().length < 3) {
+                      setError(
+                        "Un motif explicite (3 caractères min.) est obligatoire pour annuler définitivement.",
+                      );
+                      return;
+                    }
+                    setConfirmCancelMissionOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-nexora-pink/60 bg-nexora-pink/10 px-3 py-1.5 font-mono text-xs text-nexora-pink hover:bg-nexora-pink/20 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
                 >
                   <Ban className="h-3.5 w-3.5" />
                   Annuler définitivement
@@ -438,6 +592,30 @@ export function GovernanceView({ userEmail }: GovernanceViewProps) {
           </div>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmRejectOpen}
+        title="Confirmer le rejet de la demande"
+        description={`Cette demande sera marquée rejetée avec le motif : "${decisionReason.trim()}".`}
+        confirmLabel="Confirmer le rejet"
+        destructive
+        busy={busy}
+        onConfirm={() => {
+          if (selected) void executeDecision(selected.id, "reject");
+        }}
+        onCancel={() => setConfirmRejectOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={confirmCancelMissionOpen}
+        title="Annuler définitivement cette mission"
+        description={`Cette action est irréversible. Motif : "${missionReason.trim()}".`}
+        confirmLabel="Annuler définitivement"
+        destructive
+        busy={busy}
+        onConfirm={() => void executeMissionAction("cancel")}
+        onCancel={() => setConfirmCancelMissionOpen(false)}
+      />
     </AppShell>
   );
 }

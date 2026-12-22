@@ -166,6 +166,7 @@ export interface EventEnvelope {
   type: NexoraEventType;
   aggregate_type: string;
   aggregate_id: string;
+  organization_id?: string | null;
   actor_id: string | null;
   correlation_id: string | null;
   payload: Record<string, unknown>;
@@ -769,7 +770,7 @@ export interface MessageListResponse {
   unread_count: number;
 }
 
-export interface ConversationSummary {
+export interface MessageThreadSummary {
   thread_key: string;
   mission_id: string | null;
   message_count: number;
@@ -779,7 +780,7 @@ export interface ConversationSummary {
 }
 
 export interface ConversationListResponse {
-  items: ConversationSummary[];
+  items: MessageThreadSummary[];
   total: number;
 }
 
@@ -944,6 +945,13 @@ export interface SupervisionOverview {
   disabled_specialists: number;
   pending_collaborations: number;
   pending_governance_requests: number;
+  phase6_execution_locked?: boolean;
+  missions_awaiting_execution_auth?: number;
+  runtime_sessions_active?: number;
+  outbox_pending_count?: number;
+  outbox_failed_count?: number;
+  budget_spent_usd?: number;
+  budget_limit_usd?: number;
   recent_events: EventEnvelope[];
   counts_by_status_meta: Record<string, unknown>;
 }
@@ -973,4 +981,345 @@ export interface SupervisionAgentsResponse {
   disabled_specialists_count: number;
   disabled_specialists_enabled_count: number;
   note: string;
+}
+
+export type VirtualAgentVisualState =
+  | "AVAILABLE"
+  | "PLANNING"
+  | "WORKING"
+  | "COLLABORATING"
+  | "WAITING"
+  | "PAUSED"
+  | "COMPLETED"
+  | "FAILED"
+  | "OFFLINE"
+  | "DISABLED";
+
+export type VirtualRoomType =
+  | "ceo_office"
+  | "awa_office"
+  | "department"
+  | "collaboration_hub"
+  | "meeting_room"
+  | "operations_center"
+  | "rd_lab";
+
+export interface VirtualSpaceConfig {
+  id: string;
+  name: string;
+  floor: number;
+  room_type: VirtualRoomType;
+  department_slug?: string | null;
+  lead_slug?: string | null;
+  position: { x: number; y: number; z: number };
+  size: { w: number; h: number; d: number };
+  accent_color: string;
+  description: string;
+  sub_spaces: string[];
+}
+
+export interface VirtualAgentRepresentation {
+  id: string;
+  slug: string;
+  display_name: string;
+  role_title: string;
+  description: string;
+  department_id: string;
+  department_slug: string;
+  department_name: string;
+  phase: number;
+  is_lead: boolean;
+  is_enabled: boolean;
+  is_executable: boolean;
+  backend_status: string;
+  declared_availability: string;
+  visual_state: VirtualAgentVisualState;
+  state_reason: string;
+  assigned_room_id: string;
+  skills: string[];
+  permissions: string[];
+  current_mission_id?: string | null;
+  current_mission_title?: string | null;
+  current_mission_status?: string | null;
+  active_assignments: number;
+  pending_collaborations: number;
+  recent_history: Array<{
+    id: string;
+    event_type: string;
+    summary: string;
+    created_at: string;
+  }>;
+}
+
+export interface VirtualDepartmentSummary {
+  id: string;
+  name: string;
+  slug: string;
+  description?: string | null;
+  mission?: string | null;
+  color_hex: string;
+  is_operational: boolean;
+  lead_agent_id?: string | null;
+  lead_slug?: string | null;
+  lead_name?: string | null;
+  room_id: string;
+  agents_total: number;
+  agents_enabled: number;
+  agents_disabled: number;
+  missions_total: number;
+  missions_active: number;
+  deliverables_count: number;
+}
+
+export interface VirtualMeetingRoom {
+  room_id: string;
+  name: string;
+  floor: number;
+  status: "occupied" | "available";
+  collaboration_id?: string | null;
+  mission_id?: string | null;
+  mission_title?: string | null;
+  participants: string[];
+  topic?: string | null;
+  updated_at?: string | null;
+}
+
+export interface VirtualOfficeOverview {
+  organization: {
+    id: string;
+    name: string;
+    slug: string;
+    vision?: string | null;
+  };
+  phase6_execution_locked: boolean;
+  runtime_enabled: boolean;
+  planning_enabled: boolean;
+  skills_script_execution_enabled: boolean;
+  spaces: VirtualSpaceConfig[];
+  departments: VirtualDepartmentSummary[];
+  agents: VirtualAgentRepresentation[];
+  meeting_rooms: VirtualMeetingRoom[];
+  supervision: {
+    missions_total: number;
+    missions_by_status: Record<string, number>;
+    missions_awaiting_execution_auth: number;
+    pending_collaborations: number;
+    pending_governance_requests: number;
+    runtime_sessions_active: number;
+    outbox_pending_count: number;
+    outbox_failed_count: number;
+    budget_spent_usd: number;
+    budget_limit_usd: number;
+    enabled_leads: number;
+    disabled_specialists: number;
+  };
+  counts_by_visual_state: Record<string, number>;
+  recent_events: EventEnvelope[];
+  awa_summary: {
+    agent_id?: string | null;
+    visual_state: VirtualAgentVisualState;
+    proposed_drafts_count: number;
+    pending_governance_requests: number;
+    coordinated_missions_count: number;
+  };
+}
+
+export interface VirtualAgentDetailResponse {
+  agent: VirtualAgentRepresentation;
+  current_mission: {
+    id: string;
+    title: string;
+    objective: string;
+    status: string;
+    priority: string;
+    execution_readiness: string;
+  } | null;
+  deliverables: Array<{
+    id: string;
+    title: string;
+    deliverable_type: string;
+    validation_status: string;
+    created_at: string;
+  }>;
+  communications: Array<{
+    id: string;
+    message_type: string;
+    content: string;
+    is_read: boolean;
+    created_at: string;
+  }>;
+  collaborations: Array<{
+    id: string;
+    status: string;
+    request_message: string;
+    mission_id?: string | null;
+    updated_at: string;
+  }>;
+  history: Array<{
+    id: string;
+    event_type: string;
+    summary: string;
+    created_at: string;
+  }>;
+}
+
+export interface VirtualOfficeActivityResponse {
+  events: Array<{
+    id: string;
+    sequence_id: number;
+    type: string;
+    aggregate_type: string;
+    aggregate_id: string;
+    created_at: string;
+  }>;
+  collaborations: Array<{
+    id: string;
+    status: string;
+    mission_id?: string | null;
+    request_message: string;
+    updated_at: string;
+  }>;
+  deliverables: Array<{
+    id: string;
+    mission_id: string;
+    title: string;
+    deliverable_type: string;
+    validation_status: string;
+    created_at: string;
+  }>;
+  outbox_pending_count: number;
+  outbox_failed_count: number;
+}
+
+export interface MissionApprovalBindingResponse {
+  mission_id: string;
+  plan_version: number;
+  plan_checksum: string;
+  approved_by_user_id: string | null;
+  approved_at: string | null;
+  execution_readiness: string;
+  valid: boolean;
+  reasons: string[];
+}
+
+export interface MissionDeliverable {
+  id: string;
+  organization_id: string;
+  mission_id: string;
+  produced_by_agent_id: string | null;
+  deliverable_type:
+    | "file"
+    | "report"
+    | "analysis"
+    | "document"
+    | "structured_result"
+    | "resource_ref"
+    | string;
+  title: string;
+  content_summary: string;
+  resource_uri: string | null;
+  payload_json: Record<string, unknown>;
+  sha256_digest: string | null;
+  validation_status: "pending" | "validated" | "rejected" | string;
+  validated_by_user_id: string | null;
+  validated_at: string | null;
+  created_at: string;
+}
+
+export interface ExecutionPrepareResponse {
+  mission_id: string;
+  organization_id: string;
+  plan_version: number;
+  plan_checksum: string;
+  execution_readiness: string;
+  runtime_enabled: boolean;
+  auto_execution_enabled: boolean;
+  wave_count: number;
+  waves: Array<Record<string, unknown>>;
+  prepared_session_ids: string[];
+  blocked_missions: string[];
+}
+
+export interface SkillSimulationResponse {
+  id: string;
+  organization_id: string;
+  mission_id: string | null;
+  skill_id: string;
+  agent_id: string | null;
+  skill_slug: string;
+  skill_version: string;
+  sha256_hash: string;
+  granted_permissions: string[];
+  status: string;
+  is_simulated: boolean;
+  result_summary: string;
+  error_message: string | null;
+  executed_at: string;
+}
+
+export interface OutboxEntry {
+  id: string;
+  event_id: string;
+  sequence_id: number;
+  organization_id: string | null;
+  channel: string;
+  idempotency_key: string;
+  status: "pending" | "published" | "failed" | string;
+  attempts: number;
+  max_attempts: number;
+  next_attempt_at: string;
+  last_error: string | null;
+  published_at: string | null;
+  failed_at: string | null;
+  created_at: string;
+}
+
+export interface OutboxMetrics {
+  pending_count: number;
+  published_count: number;
+  failed_count: number;
+  oldest_pending_age_seconds: number;
+  counters: Record<string, unknown>;
+}
+
+export interface OutboxPendingResponse {
+  items: OutboxEntry[];
+}
+
+export interface OutboxRequeueResponse {
+  requeued: boolean;
+  entry: OutboxEntry;
+}
+
+export interface RuntimeSessionSummary {
+  id: string;
+  runtime_name: string;
+  adapter_kind: string;
+  is_simulated: boolean;
+  binary_path: string | null;
+  external_session_id: string | null;
+  mission_id: string | null;
+  conversation_id: string | null;
+  agent_slug: string;
+  workspace_path: string;
+  status: string;
+  sandbox_enabled: boolean;
+  tool_permission_mode: string;
+  observed_permission_mode: string | null;
+  usage_stats: Record<string, unknown>;
+  result_summary: string;
+  error_code: string | null;
+  error_message: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ExecutionRecoveryResponse {
+  organization_id: string;
+  recovered_session_ids: string[];
+  missions_needing_intervention: string[];
+  pending_outbox_count: number;
+  failed_outbox_count: number;
 }

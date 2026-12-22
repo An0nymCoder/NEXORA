@@ -11,7 +11,7 @@ export default async function AuditPage() {
   }
   const session = await fetchFromBackend<AuthSessionResponse>("/auth/me", { token });
   if (!session.ok || !session.data) {
-    redirect("/login?next=/audit");
+    redirect("/api/auth/clear?next=/audit");
   }
   return <AuditLogsView userEmail={session.data.user.email} />;
 }

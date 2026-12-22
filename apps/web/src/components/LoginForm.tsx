@@ -12,6 +12,16 @@ interface LoginFormProps {
   nextPath?: string;
 }
 
+function safeNextPath(raw: string | undefined, fallback = "/dashboard"): string {
+  if (!raw || typeof raw !== "string") return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/")) return fallback;
+  if (trimmed.startsWith("//") || trimmed.startsWith("/\\")) return fallback;
+  if (/[\x00-\x1f\x7f\\]/.test(trimmed)) return fallback;
+  if (trimmed.includes("://")) return fallback;
+  return trimmed;
+}
+
 export function LoginForm({ nextPath = "/dashboard" }: LoginFormProps) {
   const router = useRouter();
   const [email, setEmail] = useState("");
@@ -39,7 +49,7 @@ export function LoginForm({ nextPath = "/dashboard" }: LoginFormProps) {
         method: "POST",
         body: { email: normalizedEmail, password },
       });
-      const safeTarget = nextPath.startsWith("/") && !nextPath.startsWith("//") ? nextPath : "/dashboard";
+      const safeTarget = safeNextPath(nextPath, "/dashboard");
       router.push(safeTarget);
       router.refresh();
     } catch (error) {
@@ -61,10 +71,10 @@ export function LoginForm({ nextPath = "/dashboard" }: LoginFormProps) {
       className="nexora-panel w-full max-w-md rounded-2xl p-6 shadow-2xl sm:p-8"
     >
       <div className="mb-6">
-        <BrandLogo subtitle="Console de direction · Founder & CEO" />
+        <BrandLogo subtitle="Quartier Général · Direction Founder & CEO" />
         <h1 className="mt-6 text-xl font-semibold text-white">Connexion sécurisée</h1>
         <p className="mt-1 text-sm text-nexora-muted">
-          Authentifiez-vous auprès du backend FastAPI NEXORA pour accéder au tableau de bord.
+          Connectez-vous pour piloter vos équipes IA, vos missions et la gouvernance de NEXORA.
         </p>
       </div>
 
