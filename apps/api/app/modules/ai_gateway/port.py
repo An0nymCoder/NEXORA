@@ -17,36 +17,91 @@ class GatewayError(RuntimeError):
         error_code: str = "AI_GATEWAY_ERROR",
         status_code: int = 502,
         retryable: bool = False,
+        usage: GatewayUsage | None = None,
     ) -> None:
         super().__init__(message)
         self.error_code = error_code
         self.status_code = status_code
         self.retryable = retryable
+        self.usage = usage
 
 
 class GatewayUnavailableError(GatewayError):
-    def __init__(self, message: str, *, error_code: str = "PROVIDER_UNAVAILABLE") -> None:
-        super().__init__(message, error_code=error_code, status_code=503, retryable=False)
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_code: str = "PROVIDER_UNAVAILABLE",
+        usage: GatewayUsage | None = None,
+    ) -> None:
+        super().__init__(
+            message, error_code=error_code, status_code=503, retryable=False, usage=usage
+        )
 
 
 class GatewayTimeoutError(GatewayError):
-    def __init__(self, message: str, *, error_code: str = "GATEWAY_TIMEOUT") -> None:
-        super().__init__(message, error_code=error_code, status_code=504, retryable=True)
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_code: str = "GATEWAY_TIMEOUT",
+        usage: GatewayUsage | None = None,
+    ) -> None:
+        super().__init__(
+            message, error_code=error_code, status_code=504, retryable=True, usage=usage
+        )
 
 
 class GatewayNetworkError(GatewayError):
-    def __init__(self, message: str, *, error_code: str = "GATEWAY_NETWORK_ERROR") -> None:
-        super().__init__(message, error_code=error_code, status_code=502, retryable=True)
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_code: str = "GATEWAY_NETWORK_ERROR",
+        usage: GatewayUsage | None = None,
+    ) -> None:
+        super().__init__(
+            message, error_code=error_code, status_code=502, retryable=True, usage=usage
+        )
 
 
 class GatewayTokenLimitError(GatewayError):
-    def __init__(self, message: str, *, error_code: str = "TOKEN_LIMIT_EXCEEDED") -> None:
-        super().__init__(message, error_code=error_code, status_code=502, retryable=False)
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_code: str = "TOKEN_LIMIT_EXCEEDED",
+        usage: GatewayUsage | None = None,
+    ) -> None:
+        super().__init__(
+            message, error_code=error_code, status_code=502, retryable=False, usage=usage
+        )
+
+
+class GatewayPromptTooLargeError(GatewayError):
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_code: str = "PROMPT_TOO_LARGE",
+        usage: GatewayUsage | None = None,
+    ) -> None:
+        super().__init__(
+            message, error_code=error_code, status_code=413, retryable=False, usage=usage
+        )
 
 
 class GatewayInvalidOutputError(GatewayError):
-    def __init__(self, message: str, *, error_code: str = "INVALID_LLM_JSON") -> None:
-        super().__init__(message, error_code=error_code, status_code=502, retryable=True)
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_code: str = "INVALID_LLM_JSON",
+        usage: GatewayUsage | None = None,
+    ) -> None:
+        super().__init__(
+            message, error_code=error_code, status_code=502, retryable=True, usage=usage
+        )
 
 
 class GatewayMessage(BaseModel):
@@ -83,6 +138,7 @@ class GatewayResponse(BaseModel):
     provider: str
     model: str
     is_simulated: bool = False
+    response_origin: Literal["real", "simulated", "test"] = "real"
     raw_text: str = ""
     structured_output: dict[str, Any]
     external_conversation_id: str | None = None

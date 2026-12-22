@@ -10,6 +10,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     String,
     Text,
     func,
@@ -100,6 +101,19 @@ class Mission(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     requires_ceo_approval: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     approval_notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
 
+    plan_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    plan_checksum: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    approved_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    approval_invalidated_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    execution_readiness: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="not_prepared", index=True
+    )
+
     due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -174,3 +188,46 @@ class MissionLog(UUIDPrimaryKeyMixin, Base):
     )
 
     mission: Mapped[Mission] = relationship(back_populates="logs")
+
+
+class MissionDeliverable(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Structured deliverable produced by a mission and subject to explicit validation."""
+
+    __tablename__ = "mission_deliverables"
+    __table_args__ = (
+        Index("ix_mission_deliverables_org_mission", "organization_id", "mission_id"),
+        Index("ix_mission_deliverables_validation", "validation_status"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("organization.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    mission_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("missions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    produced_by_agent_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("agents.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    deliverable_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    title: Mapped[str] = mapped_column(String(240), nullable=False)
+    content_summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    resource_uri: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    sha256_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    validation_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="pending_validation"
+    )
+    validated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    validated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

@@ -20,6 +20,7 @@ from app.schemas.awa import (
     AwaDraftApproveResponse,
     AwaDraftDecisionRequest,
     AwaDraftListResponse,
+    AwaDraftUpdateRequest,
     AwaLlmStatusResponse,
     AwaPlanDraftDetail,
 )
@@ -136,26 +137,43 @@ async def analyze_ceo_request(
 
 @router.get("/drafts", response_model=AwaDraftListResponse)
 async def list_awa_drafts(
-    _current_user: Annotated[User, Depends(require_permission("awa:read"))],
+    current_user: Annotated[User, Depends(require_permission("awa:read"))],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     settings: Annotated[Settings, Depends(get_settings)],
     status_filter: Annotated[str | None, Query(alias="status")] = None,
 ) -> AwaDraftListResponse:
     """List persisted Awa structured plan drafts."""
     service = AwaPlanningService(session=session, settings=settings)
-    return await service.list_drafts(status_filter=status_filter)
+    return await service.list_drafts(actor=current_user, status_filter=status_filter)
 
 
 @router.get("/drafts/{draft_id}", response_model=AwaPlanDraftDetail)
 async def get_awa_draft(
     draft_id: uuid.UUID,
-    _current_user: Annotated[User, Depends(require_permission("awa:read"))],
+    current_user: Annotated[User, Depends(require_permission("awa:read"))],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> AwaPlanDraftDetail:
     """Fetch a single persisted Awa plan draft."""
     service = AwaPlanningService(session=session, settings=settings)
-    return await service.get_draft(draft_id=draft_id)
+    return await service.get_draft(draft_id=draft_id, actor=current_user)
+
+
+@router.patch("/drafts/{draft_id}", response_model=AwaPlanDraftDetail)
+async def update_awa_draft(
+    draft_id: uuid.UUID,
+    payload: AwaDraftUpdateRequest,
+    request: Request,
+    current_user: Annotated[User, Depends(require_permission("awa:approve"))],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AwaPlanDraftDetail:
+    """CEO-only amendment of a draft with DAG, lead, skill integrity, and floor re-validation."""
+    service = AwaPlanningService(session=session, settings=settings)
+    client_ip = request.client.host if request.client else None
+    return await service.update_draft(
+        draft_id=draft_id, payload=payload, actor=current_user, ip_address=client_ip
+    )
 
 
 @router.post("/drafts/{draft_id}/approve", response_model=AwaDraftApproveResponse)

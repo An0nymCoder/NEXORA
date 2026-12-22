@@ -20,6 +20,12 @@ class OrganizationRepository:
         result = await self.session.execute(select(Organization).where(Organization.slug == slug))
         return result.scalar_one_or_none()
 
+    async def get_organization_by_id(self, organization_id: uuid.UUID) -> Organization | None:
+        result = await self.session.execute(
+            select(Organization).where(Organization.id == organization_id)
+        )
+        return result.scalar_one_or_none()
+
     async def list_departments(self, organization_id: uuid.UUID) -> list[Department]:
         result = await self.session.execute(
             select(Department)
@@ -28,10 +34,16 @@ class OrganizationRepository:
         )
         return list(result.scalars().all())
 
-    async def get_department_by_id(self, department_id: uuid.UUID) -> Department | None:
-        result = await self.session.execute(
-            select(Department).where(Department.id == department_id)
-        )
+    async def get_department_by_id(
+        self,
+        department_id: uuid.UUID,
+        *,
+        organization_id: uuid.UUID | None = None,
+    ) -> Department | None:
+        stmt = select(Department).where(Department.id == department_id)
+        if organization_id is not None:
+            stmt = stmt.where(Department.organization_id == organization_id)
+        result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
     async def count_agents_in_department(self, department_id: uuid.UUID) -> int:
@@ -51,7 +63,8 @@ class OrganizationRepository:
         stmt = select(Agent).where(Agent.organization_id == organization_id)
         if department_slug:
             stmt = stmt.join(Department, Department.id == Agent.department_id).where(
-                Department.slug == department_slug
+                Department.slug == department_slug,
+                Department.organization_id == organization_id,
             )
         if phase is not None:
             stmt = stmt.where(Agent.phase == phase)
@@ -62,6 +75,14 @@ class OrganizationRepository:
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
-    async def get_agent_by_id(self, agent_id: uuid.UUID) -> Agent | None:
-        result = await self.session.execute(select(Agent).where(Agent.id == agent_id))
+    async def get_agent_by_id(
+        self,
+        agent_id: uuid.UUID,
+        *,
+        organization_id: uuid.UUID | None = None,
+    ) -> Agent | None:
+        stmt = select(Agent).where(Agent.id == agent_id)
+        if organization_id is not None:
+            stmt = stmt.where(Agent.organization_id == organization_id)
+        result = await self.session.execute(stmt)
         return result.scalar_one_or_none()

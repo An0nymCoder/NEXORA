@@ -6,10 +6,10 @@ from datetime import datetime
 from sqlalchemy import (
     BigInteger,
     DateTime,
-    Float,
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -28,7 +28,6 @@ class AiBudgetAccount(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         UniqueConstraint(
             "organization_id", "period_month", name="uq_ai_budget_accounts_org_period"
         ),
-        Index("ix_ai_budget_accounts_org_period", "organization_id", "period_month"),
     )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
@@ -37,10 +36,26 @@ class AiBudgetAccount(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=False,
     )
     period_month: Mapped[str] = mapped_column(String(7), nullable=False)
-    spent_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
-    reserved_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    spent_usd: Mapped[float] = mapped_column(
+        Numeric(12, 6, asdecimal=False), nullable=False, default=0.0, server_default="0"
+    )
+    reserved_usd: Mapped[float] = mapped_column(
+        Numeric(12, 6, asdecimal=False), nullable=False, default=0.0, server_default="0"
+    )
     spent_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     reserved_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    input_tokens: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default="0"
+    )
+    output_tokens: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default="0"
+    )
+    thinking_tokens: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default="0"
+    )
+    cache_read_tokens: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default="0"
+    )
     calls_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     unknown_cost_calls: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
@@ -84,10 +99,26 @@ class AiBudgetReservation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     provider_name: Mapped[str] = mapped_column(String(64), nullable=False)
     model_name: Mapped[str] = mapped_column(String(120), nullable=False)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="RESERVED")
-    reserved_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
-    actual_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    reserved_usd: Mapped[float] = mapped_column(
+        Numeric(12, 6, asdecimal=False), nullable=False, default=0.0, server_default="0"
+    )
+    actual_usd: Mapped[float | None] = mapped_column(
+        Numeric(12, 6, asdecimal=False), nullable=True
+    )
     reserved_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     actual_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    input_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    output_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    thinking_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    cache_read_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     cost_status: Mapped[str] = mapped_column(String(24), nullable=False, default="unavailable")
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

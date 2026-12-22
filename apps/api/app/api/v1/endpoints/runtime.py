@@ -29,7 +29,7 @@ async def get_runtime_status(
 
 @router.get("/sessions", response_model=list[RuntimeSessionSummary])
 async def list_runtime_sessions(
-    _current_user: Annotated[User, Depends(require_permission("runtime:read"))],
+    current_user: Annotated[User, Depends(require_permission("runtime:read"))],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     settings: Annotated[Settings, Depends(get_settings)],
     mission_id: Annotated[uuid.UUID | None, Query()] = None,
@@ -37,4 +37,6 @@ async def list_runtime_sessions(
 ) -> list[RuntimeSessionSummary]:
     """List persisted PostgreSQL runtime execution traces."""
     service = RuntimeService(session=session, settings=settings)
-    return await service.list_sessions(mission_id=mission_id, limit=limit)
+    return await service.list_sessions(
+        actor=current_user, mission_id=mission_id, limit=limit
+    )

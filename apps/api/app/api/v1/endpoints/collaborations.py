@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import uuid
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, status
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
@@ -72,6 +73,13 @@ async def get_collaboration(
     return await service.get_collaboration(collaboration_id, actor=current_user)
 
 
+class CollaborationCloseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    outcome: Literal["completed", "cancelled"] = "completed"
+    reason: str = Field(default="Collaboration clôturée par le CEO.", min_length=2, max_length=2000)
+
+
 @router.post("/{collaboration_id}/respond", response_model=CollaborationRequestItem)
 async def respond_to_collaboration(
     collaboration_id: uuid.UUID,
@@ -87,6 +95,27 @@ async def respond_to_collaboration(
     return await service.respond(
         collaboration_id=collaboration_id,
         payload=payload,
+        actor=current_user,
+        ip_address=client_ip,
+    )
+
+
+@router.post("/{collaboration_id}/close", response_model=CollaborationRequestItem)
+async def close_collaboration(
+    collaboration_id: uuid.UUID,
+    payload: CollaborationCloseRequest,
+    request: Request,
+    current_user: Annotated[User, Depends(require_permission("governance:approve"))],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> CollaborationRequestItem:
+    """CEO-only closure of an active collaboration as COMPLETED or CANCELLED."""
+    service = CollaborationService(session=session, settings=settings)
+    client_ip = request.client.host if request.client else None
+    return await service.close_collaboration(
+        collaboration_id=collaboration_id,
+        outcome=payload.outcome,
+        reason=payload.reason,
         actor=current_user,
         ip_address=client_ip,
     )

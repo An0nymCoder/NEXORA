@@ -23,6 +23,18 @@ class MissionWorkspace:
     logs_dir: Path
 
 
+def _assert_no_symlink_in_ancestry(target: Path, boundary: Path) -> None:
+    """Reject symlinks on target and every intermediate segment down to boundary."""
+    resolved_boundary = boundary.resolve()
+    current = target
+    while True:
+        if current.is_symlink():
+            raise RuntimeSecurityError(f"Symlink detected in workspace path: {current}")
+        if current == resolved_boundary or current == current.parent:
+            break
+        current = current.parent
+
+
 class MissionWorkspaceManager:
     """Creates, validates, and inspects isolated per-mission runtime workspaces."""
 
@@ -42,6 +54,8 @@ class MissionWorkspaceManager:
         if not agent_slug or "/" in agent_slug or "\\" in agent_slug or ".." in agent_slug:
             raise RuntimeSecurityError(f"Invalid agent slug for workspace: '{agent_slug}'")
 
+        if self.workspaces_root.is_symlink():
+            raise RuntimeSecurityError("Workspaces root cannot be a symlink.")
         self.workspaces_root.mkdir(parents=True, exist_ok=True)
         mission_root = validate_workspace_path(
             self.workspaces_root / str(mission_id),
@@ -51,22 +65,41 @@ class MissionWorkspaceManager:
         work_dir = mission_root / "work"
         context_dir = mission_root / "context"
         instructions_dir = mission_root / "instructions"
-        skills_dir = mission_root / ".agents" / "skills"
+        agents_dir = mission_root / ".agents"
+        skills_dir = agents_dir / "skills"
         deliverables_dir = mission_root / "deliverables"
         logs_dir = mission_root / "logs"
+
+        # Validate parent/symlink status BEFORE creating any directory or writing files.
+        for directory in (
+            mission_root,
+            work_dir,
+            context_dir,
+            instructions_dir,
+            agents_dir,
+            skills_dir,
+            deliverables_dir,
+            logs_dir,
+        ):
+            _assert_no_symlink_in_ancestry(directory, self.workspaces_root)
+
+        context_file = context_dir / "mission_context.json"
+        instructions_file = instructions_dir / "agent_instructions.md"
+        _assert_no_symlink_in_ancestry(context_file, self.workspaces_root)
+        _assert_no_symlink_in_ancestry(instructions_file, self.workspaces_root)
 
         for directory in (
             mission_root,
             work_dir,
             context_dir,
             instructions_dir,
+            agents_dir,
             skills_dir,
             deliverables_dir,
             logs_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)
-            if directory.is_symlink():
-                raise RuntimeSecurityError(f"Symlink detected in workspace directory: {directory}")
+            _assert_no_symlink_in_ancestry(directory, self.workspaces_root)
 
         context_payload = {
             "mission_id": str(mission_id),
@@ -74,11 +107,11 @@ class MissionWorkspaceManager:
             "approved_skill_names": list(approved_skill_names or []),
             "context": mission_context,
         }
-        (context_dir / "mission_context.json").write_text(
+        context_file.write_text(
             json.dumps(context_payload, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
-        (instructions_dir / "agent_instructions.md").write_text(
+        instructions_file.write_text(
             agent_instructions.strip() + "\n",
             encoding="utf-8",
         )
@@ -96,7 +129,9 @@ class MissionWorkspaceManager:
 
     def resolve_safe_file(self, workspace: MissionWorkspace, relative_path: str) -> Path:
         """Resolve a deliverable or context file strictly inside the mission workspace."""
-        candidate = (workspace.root_dir / relative_path).resolve(strict=False)
+        candidate_raw = workspace.root_dir / relative_path
+        _assert_no_symlink_in_ancestry(candidate_raw, workspace.root_dir)
+        candidate = candidate_raw.resolve(strict=False)
         if not candidate.is_relative_to(workspace.root_dir):
             raise RuntimeSecurityError(
                 f"Attempted path escape outside mission workspace: '{relative_path}'"
@@ -105,7 +140,7 @@ class MissionWorkspaceManager:
 
     def list_deliverables(self, workspace: MissionWorkspace) -> list[str]:
         """List non-symlink relative paths produced under the deliverables directory."""
-        if not workspace.deliverables_dir.exists():
+        if not workspace.deliverables_dir.exists() or workspace.deliverables_dir.is_symlink():
             return []
         found: list[str] = []
         for path in sorted(workspace.deliverables_dir.rglob("*")):

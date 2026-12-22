@@ -1,10 +1,24 @@
 from __future__ import annotations
 
+import re
 import uuid
 from abc import ABC, abstractmethod
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+
+def _contains_kw(text_lower: str, kw: str) -> bool:
+    """Word-boundary matcher preventing false positives like 'post' in 'postgresql'."""
+    if not kw.isalnum():
+        return bool(
+            re.search(rf"(?<![a-zA-ZÀ-ÿ0-9]){re.escape(kw)}(?![a-zA-ZÀ-ÿ0-9])", text_lower)
+        )
+    if len(kw) <= 4:
+        return bool(
+            re.search(rf"(?<![a-zA-ZÀ-ÿ0-9]){re.escape(kw)}s?(?![a-zA-ZÀ-ÿ0-9])", text_lower)
+        )
+    return bool(re.search(rf"(?<![a-zA-ZÀ-ÿ0-9]){re.escape(kw)}", text_lower))
 
 
 class SelectedApprovedSkillRef(BaseModel):
@@ -71,7 +85,6 @@ class AwaAnalysisResult(BaseModel):
         "controlled_simulation",
         "ai_gateway",
         "structured_planner",
-        "antigravity_runtime",
         "antigravity_llm",
     ] = "controlled_simulation"
     ai_gateway_connected: bool = False
@@ -143,7 +156,7 @@ class ControlledCoordinatorPlanner(PlannerPort):
         missing: list[str] = []
 
         has_dev = any(
-            kw in lower
+            _contains_kw(lower, kw)
             for kw in (
                 "app",
                 "application",
@@ -164,7 +177,7 @@ class ControlledCoordinatorPlanner(PlannerPort):
             )
         )
         has_av = any(
-            kw in lower
+            _contains_kw(lower, kw)
             for kw in (
                 "vidéo",
                 "video",
@@ -184,7 +197,7 @@ class ControlledCoordinatorPlanner(PlannerPort):
             )
         )
         has_social = any(
-            kw in lower
+            _contains_kw(lower, kw)
             for kw in (
                 "social",
                 "réseau",
@@ -202,7 +215,7 @@ class ControlledCoordinatorPlanner(PlannerPort):
             )
         )
         has_opp = any(
-            kw in lower
+            _contains_kw(lower, kw)
             for kw in (
                 "prospect",
                 "client",
@@ -221,14 +234,20 @@ class ControlledCoordinatorPlanner(PlannerPort):
             )
         )
 
-        if any(kw in lower for kw in ("publier", "publication", "poster", "compte public")):
+        if any(
+            _contains_kw(lower, kw)
+            for kw in ("publier", "publication", "poster", "compte public")
+        ):
             sensitive.append("Publication sur compte public (approbation CEO obligatoire).")
-        if any(kw in lower for kw in ("envoyer", "prospection", "outreach", "démarch", "email")):
+        if any(
+            _contains_kw(lower, kw)
+            for kw in ("envoyer", "prospection", "outreach", "démarch", "email")
+        ):
             sensitive.append(
                 "Envoi de messages externes / prospection (approbation CEO obligatoire)."
             )
         if any(
-            kw in lower
+            _contains_kw(lower, kw)
             for kw in (
                 "déployer",
                 "deploiement",
@@ -247,7 +266,9 @@ class ControlledCoordinatorPlanner(PlannerPort):
 
         if len(text.split()) < 6:
             missing.append("Préciser le public cible, les contraintes et l'échéance souhaitée.")
-        if not any(kw in lower for kw in ("pour", "client", "nexora", "cible", "objectif")):
+        if not any(
+            _contains_kw(lower, kw) for kw in ("pour", "client", "nexora", "cible", "objectif")
+        ):
             missing.append(
                 "Confirmer s'il s'agit d'un besoin interne NEXORA ou d'un livrable client."
             )

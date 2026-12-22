@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -17,6 +17,8 @@ from app.repositories.audit_repository import AuditRepository
 from app.repositories.user_repository import UserRepository
 
 logger = logging.getLogger(__name__)
+
+_BOOTSTRAP_ADVISORY_LOCK_KEY = 720194810234561
 
 _PERMISSION_DEFINITIONS: dict[str, str] = {
     "org:read": "Consulter l'organisation NEXORA",
@@ -60,6 +62,7 @@ _PERMISSION_DEFINITIONS: dict[str, str] = {
     "governance:read": "Consulter les demandes et décisions de gouvernance",
     "governance:approve": "Approuver, refuser, bloquer, débloquer ou annuler (réservé CEO)",
     "supervision:read": "Consulter la supervision consolidée et les activités agents",
+    "execution:recover": "Lancer la réconciliation post-redémarrage (réservé CEO)",
 }
 
 _ROLE_PERMISSIONS_MAP: dict[str, list[str]] = {
@@ -79,7 +82,6 @@ _ROLE_PERMISSIONS_MAP: dict[str, list[str]] = {
         "delegation:read",
         "communication:read",
         "communication:write",
-        "collaboration:request",
         "workflow:read",
         "governance:read",
         "supervision:read",
@@ -131,6 +133,16 @@ _DEPARTMENT_DEFINITIONS: list[dict[str, Any]] = [
 ]
 
 
+async def _acquire_bootstrap_lock(session: AsyncSession) -> None:
+    """Serialize concurrent bootstrap workers on PostgreSQL using a transaction advisory lock."""
+    bind = session.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(:lock_key)"),
+            {"lock_key": _BOOTSTRAP_ADVISORY_LOCK_KEY},
+        )
+
+
 async def _ensure_rbac_seed(session: AsyncSession) -> dict[str, Role]:
     existing_perms = {
         p.code: p for p in (await session.execute(select(Permission))).scalars().all()
@@ -170,15 +182,74 @@ async def _ensure_rbac_seed(session: AsyncSession) -> dict[str, Role]:
             if perm.id not in existing_links:
                 session.add(RolePermission(role_id=role.id, permission_id=perm.id))
 
+        # Revoke collaboration:request from member if present from earlier seed versions.
+        if role_name == "member" and "collaboration:request" in existing_perms:
+            collab_perm_id = existing_perms["collaboration:request"].id
+            if collab_perm_id in existing_links:
+                await session.execute(
+                    delete(RolePermission).where(
+                        RolePermission.role_id == role.id,
+                        RolePermission.permission_id == collab_perm_id,
+                    )
+                )
+
     await session.flush()
     return existing_roles
 
 
-async def bootstrap_initial_data(session: AsyncSession, settings: Settings) -> dict[str, int]:
+async def sync_agent_metadata_from_roster(
+    session: AsyncSession, settings: Settings, *, organization_id: Any
+) -> int:
+    """Explicitly sync non-lock agent metadata from YAML without altering governance locks."""
+    roster_specs = load_agent_roster(settings.resolved_roster_path)
+    existing_agents = {
+        ag.slug: ag
+        for ag in (
+            await session.execute(select(Agent).where(Agent.organization_id == organization_id))
+        )
+        .scalars()
+        .all()
+    }
+    updated = 0
+    for spec in roster_specs:
+        agent = existing_agents.get(spec.slug)
+        if agent is None:
+            continue
+        changed = False
+        for field_name, new_value in (
+            ("display_name", spec.display_name),
+            ("role_title", spec.role_title),
+            ("mission", spec.mission),
+            ("responsibilities", spec.responsibilities),
+            ("exclusions", spec.exclusions),
+            ("ai_routing", spec.ai_routing),
+        ):
+            if getattr(agent, field_name) != new_value:
+                setattr(agent, field_name, new_value)
+                changed = True
+        if changed:
+            updated += 1
+    await session.flush()
+    return updated
+
+
+async def bootstrap_initial_data(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    sync_metadata: bool = False,
+) -> dict[str, int]:
     """Idempotently seed RBAC roles/permissions, CEO user, org, departments, and agents."""
+    await _acquire_bootstrap_lock(session)
+
     users = UserRepository(session)
     audit = AuditRepository(session)
-    stats = {"ceo_created": 0, "departments_created": 0, "agents_created": 0}
+    stats = {
+        "ceo_created": 0,
+        "departments_created": 0,
+        "agents_created": 0,
+        "agents_metadata_synced": 0,
+    }
 
     roles_by_name = await _ensure_rbac_seed(session)
 
@@ -274,6 +345,7 @@ async def bootstrap_initial_data(session: AsyncSession, settings: Settings) -> d
             exclusions=spec.exclusions,
             governance_rules=spec.governance_rules,
             ai_routing=spec.ai_routing,
+            allowed_tools=[],
             phase=spec.phase,
             is_lead=spec.is_lead,
             is_enabled=spec.is_enabled,
@@ -283,6 +355,11 @@ async def bootstrap_initial_data(session: AsyncSession, settings: Settings) -> d
         )
         session.add(agent)
         stats["agents_created"] += 1
+
+    if sync_metadata:
+        stats["agents_metadata_synced"] = await sync_agent_metadata_from_roster(
+            session, settings, organization_id=org.id
+        )
 
     await session.commit()
     logger.info("Initial bootstrap verified", extra={"extra_data": stats})

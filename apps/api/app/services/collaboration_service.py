@@ -21,8 +21,12 @@ from app.modules.events.event_manager import persist_event, publish_event_to_red
 from app.modules.phase5.access import (
     accessible_organization_ids_subquery,
     assert_org_access,
+    is_ceo_user,
 )
-from app.modules.phase5.constants import COLLABORATION_STATUSES
+from app.modules.phase5.constants import (
+    COLLABORATION_STATUSES,
+    UNAVAILABLE_AGENT_STATUSES,
+)
 from app.repositories.audit_repository import AuditRepository
 from app.schemas.events import EventEnvelope
 from app.schemas.phase5 import (
@@ -68,6 +72,14 @@ class CollaborationService:
                 detail=(
                     f"Agent '{agent.slug}' non autorisé : seuls les responsables Phase 1 "
                     "activés peuvent collaborer."
+                ),
+            )
+        if agent.status.lower() in UNAVAILABLE_AGENT_STATUSES:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Agent '{agent.slug}' indisponible pour collaboration "
+                    f"(statut déclaré '{agent.status}')."
                 ),
             )
         return agent
@@ -168,7 +180,9 @@ class CollaborationService:
         ip_address: str | None = None,
     ) -> CollaborationRequestItem:
         mission = (
-            await self.session.execute(select(Mission).where(Mission.id == payload.mission_id))
+            await self.session.execute(
+                select(Mission).where(Mission.id == payload.mission_id).with_for_update()
+            )
         ).scalar_one_or_none()
         if mission is None:
             raise HTTPException(
@@ -335,9 +349,9 @@ class CollaborationService:
     ) -> CollaborationRequestItem:
         collab = (
             await self.session.execute(
-                select(CollaborationRequest).where(
-                    CollaborationRequest.id == collaboration_id
-                )
+                select(CollaborationRequest)
+                .where(CollaborationRequest.id == collaboration_id)
+                .with_for_update()
             )
         ).scalar_one_or_none()
         if collab is None:
@@ -351,7 +365,7 @@ class CollaborationService:
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Collaboration déjà traitée (statut '{collab.status}').",
             )
-        if not (actor.is_superuser or actor.role.lower() == "ceo"):
+        if not is_ceo_user(actor):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Seul le CEO peut enregistrer une réponse de collaboration en Phase 5.",
@@ -442,6 +456,106 @@ class CollaborationService:
         await self.session.commit()
         await self.session.refresh(collab)
         await self._publish(events)
+        return (await self._serialize([collab]))[0]
+
+    async def close_collaboration(
+        self,
+        *,
+        collaboration_id: uuid.UUID,
+        outcome: str,
+        reason: str,
+        actor: User,
+        ip_address: str | None = None,
+    ) -> CollaborationRequestItem:
+        """Close an active collaboration as COMPLETED or CANCELLED (CEO-only, audited)."""
+        if not is_ceo_user(actor):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Seul le CEO peut clôturer une collaboration.",
+            )
+        target_status = outcome.upper()
+        if target_status not in {"COMPLETED", "CANCELLED"}:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Statut de clôture invalide (completed ou cancelled attendu).",
+            )
+        collab = (
+            await self.session.execute(
+                select(CollaborationRequest)
+                .where(CollaborationRequest.id == collaboration_id)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if collab is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Demande de collaboration introuvable.",
+            )
+        await assert_org_access(self.session, actor, collab.organization_id)
+        if target_status == "COMPLETED" and collab.status != "ACCEPTED":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Impossible de marquer COMPLETED une collaboration au statut "
+                    f"'{collab.status}'."
+                ),
+            )
+        if target_status == "CANCELLED" and collab.status not in {"PENDING", "ACCEPTED"}:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Impossible d'annuler une collaboration déjà clôturée "
+                    f"('{collab.status}')."
+                ),
+            )
+
+        previous = collab.status
+        collab.status = target_status
+        collab.decided_by_user_id = actor.id
+        collab.decision_reason = reason.strip()
+        collab.responded_at = collab.responded_at or datetime.now(UTC)
+
+        corr_id = correlation_id_ctx.get()
+        event_type = f"collaboration.{target_status.lower()}"
+        event = await persist_event(
+            self.session,
+            event_type=event_type,
+            aggregate_type="collaboration_request",
+            aggregate_id=str(collab.id),
+            actor_id=str(actor.id),
+            correlation_id=corr_id,
+            payload={
+                "collaboration_id": str(collab.id),
+                "mission_id": str(collab.mission_id),
+                "from_status": previous,
+                "status": target_status,
+            },
+        )
+        await self.audit.record(
+            actor_user_id=actor.id,
+            actor_type="user",
+            action=event_type,
+            target_type="collaboration_request",
+            target_id=str(collab.id),
+            status="success",
+            correlation_id=corr_id,
+            ip_address=ip_address,
+            details={"from_status": previous, "to_status": target_status, "reason": reason.strip()},
+        )
+        self.session.add(
+            AgentActivityEvent(
+                organization_id=collab.organization_id,
+                agent_id=collab.requester_agent_id,
+                mission_id=collab.mission_id,
+                event_type=event_type,
+                summary=f"Collaboration {target_status.lower()} par le CEO.",
+                details={"collaboration_id": str(collab.id), "reason": reason.strip()},
+                actor_user_id=actor.id,
+            )
+        )
+        await self.session.commit()
+        await self.session.refresh(collab)
+        await self._publish([event])
         return (await self._serialize([collab]))[0]
 
     async def list_collaborations(

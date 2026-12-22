@@ -45,7 +45,7 @@ class SkillDiscoveryResponse(BaseModel):
 class SkillImportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    slugs: list[str] | None = None
+    slugs: list[str] | None = Field(default=None, max_length=100)
     auto_analyze: bool = True
 
 

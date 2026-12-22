@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 from fastapi import HTTPException, status
@@ -12,10 +14,39 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.core.logging import correlation_id_ctx
 from app.database.models.ai_budget import AiBudgetAccount, AiBudgetReservation
-from app.database.models.plan_draft import AwaPlanDraft
 from app.modules.ai_gateway.port import GatewayUsage
-from app.modules.ai_gateway.pricing import estimate_reservation_envelope, resolve_usage_cost
+from app.modules.ai_gateway.pricing import (
+    estimate_reservation_envelope_decimal,
+    resolve_usage_cost,
+)
 from app.repositories.audit_repository import AuditRepository
+
+logger = logging.getLogger(__name__)
+
+_USD_QUANT = Decimal("0.000001")
+_ZERO_USD = Decimal("0.000000")
+
+
+def _to_dec(value: Any) -> Decimal:
+    if value is None:
+        return _ZERO_USD
+    if isinstance(value, Decimal):
+        return value.quantize(_USD_QUANT, rounding=ROUND_HALF_UP)
+    try:
+        return Decimal(str(value)).quantize(_USD_QUANT, rounding=ROUND_HALF_UP)
+    except (InvalidOperation, ValueError):
+        return _ZERO_USD
+
+
+def _has_reported_usage(usage: GatewayUsage) -> bool:
+    return (
+        usage.total_tokens > 0
+        or usage.input_tokens > 0
+        or usage.output_tokens > 0
+        or usage.thinking_tokens > 0
+        or usage.cache_read_tokens > 0
+        or (usage.estimated_cost_usd is not None and usage.estimated_cost_usd > 0.0)
+    )
 
 
 def current_utc_month(now: datetime | None = None) -> str:
@@ -32,16 +63,21 @@ class AiBudgetService:
         self.audit = AuditRepository(session)
 
     async def _lock_account(self, organization_id: uuid.UUID, period_month: str) -> AiBudgetAccount:
+        """Global lock order step 1: always lock AiBudgetAccount before any reservation rows."""
         stmt = (
             pg_insert(AiBudgetAccount)
             .values(
                 id=uuid.uuid4(),
                 organization_id=organization_id,
                 period_month=period_month,
-                spent_usd=0.0,
-                reserved_usd=0.0,
+                spent_usd=_ZERO_USD,
+                reserved_usd=_ZERO_USD,
                 spent_tokens=0,
                 reserved_tokens=0,
+                input_tokens=0,
+                output_tokens=0,
+                thinking_tokens=0,
+                cache_read_tokens=0,
                 calls_count=0,
                 unknown_cost_calls=0,
             )
@@ -84,13 +120,75 @@ class AiBudgetService:
         )
         expired_count = 0
         for res in stale_rows:
-            acct.reserved_usd = max(0.0, round(acct.reserved_usd - float(res.reserved_usd), 6))
+            acct.reserved_usd = max(
+                _ZERO_USD,
+                (_to_dec(acct.reserved_usd) - _to_dec(res.reserved_usd)).quantize(
+                    _USD_QUANT, rounding=ROUND_HALF_UP
+                ),
+            )
             acct.reserved_tokens = max(0, int(acct.reserved_tokens) - int(res.reserved_tokens))
             res.status = "EXPIRED"
             res.settled_at = now_utc
             res.failure_reason = "Reservation TTL expired before settlement."
             expired_count += 1
         return expired_count
+
+    async def _historical_max_tokens(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        period_month: str,
+        provider: str,
+        model: str,
+    ) -> int:
+        val = (
+            await self.session.execute(
+                select(func.max(AiBudgetReservation.actual_tokens)).where(
+                    AiBudgetReservation.organization_id == organization_id,
+                    AiBudgetReservation.period_month == period_month,
+                    AiBudgetReservation.provider_name == provider,
+                    AiBudgetReservation.model_name == model,
+                    AiBudgetReservation.status == "COMMITTED",
+                )
+            )
+        ).scalar_one_or_none()
+        return int(val or 0)
+
+    def _apply_resolved_usage(
+        self,
+        *,
+        acct: AiBudgetAccount,
+        res: AiBudgetReservation,
+        resolved: GatewayUsage,
+        draft_id: uuid.UUID | None,
+        now: datetime,
+    ) -> None:
+        acct.spent_tokens = int(acct.spent_tokens) + int(resolved.total_tokens)
+        acct.input_tokens = int(acct.input_tokens) + int(resolved.input_tokens)
+        acct.output_tokens = int(acct.output_tokens) + int(resolved.output_tokens)
+        acct.thinking_tokens = int(acct.thinking_tokens) + int(resolved.thinking_tokens)
+        acct.cache_read_tokens = int(acct.cache_read_tokens) + int(resolved.cache_read_tokens)
+        acct.calls_count = int(acct.calls_count) + 1
+        actual_usd_dec: Decimal | None = None
+        if resolved.estimated_cost_usd is not None:
+            actual_usd_dec = _to_dec(resolved.estimated_cost_usd)
+            acct.spent_usd = (_to_dec(acct.spent_usd) + actual_usd_dec).quantize(
+                _USD_QUANT, rounding=ROUND_HALF_UP
+            )
+        if resolved.cost_status == "unavailable":
+            acct.unknown_cost_calls = int(acct.unknown_cost_calls) + 1
+
+        res.status = "COMMITTED"
+        if draft_id is not None:
+            res.draft_id = draft_id
+        res.actual_tokens = int(resolved.total_tokens)
+        res.input_tokens = int(resolved.input_tokens)
+        res.output_tokens = int(resolved.output_tokens)
+        res.thinking_tokens = int(resolved.thinking_tokens)
+        res.cache_read_tokens = int(resolved.cache_read_tokens)
+        res.actual_usd = actual_usd_dec
+        res.cost_status = resolved.cost_status
+        res.settled_at = now
 
     async def reserve(
         self,
@@ -100,6 +198,9 @@ class AiBudgetService:
         conversation_id: uuid.UUID | None,
         provider: str,
         model: str,
+        estimated_tokens: int | None = None,
+        max_attempts: int = 1,
+        ttl_seconds: int | None = None,
         ip_address: str | None = None,
         now_utc: datetime | None = None,
     ) -> AiBudgetReservation:
@@ -107,15 +208,17 @@ class AiBudgetService:
         now = now_utc or datetime.now(UTC)
         period = current_utc_month(now)
         corr_id = correlation_id_ctx.get()
+        attempts = max(1, int(max_attempts))
 
-        req_usd, envelope_cost_status, req_tokens = estimate_reservation_envelope(
+        initial_usd, envelope_cost_status, default_tokens = estimate_reservation_envelope_decimal(
             settings=self.settings,
             provider=provider,
             model=model,
+            max_attempts=1,
         )
 
-        # Positive USD budget requires known/configured valuation (or local_free Ollama).
-        if self.settings.AI_MONTHLY_BUDGET_USD > 0 and req_usd is None:
+        # Positive USD budget requires known/configured valuation (or explicit free / local_free).
+        if self.settings.AI_MONTHLY_BUDGET_USD > 0 and initial_usd is None:
             await self.audit.record(
                 actor_user_id=user_id,
                 actor_type="user" if user_id else "system",
@@ -138,17 +241,36 @@ class AiBudgetService:
                 detail=(
                     f"Budget mensuel USD actif ({self.settings.AI_MONTHLY_BUDGET_USD:.2f} USD), "
                     f"mais aucune tarification fiable n'est configurée pour '{provider}:{model}'. "
-                    "Configurez AI_MODEL_PRICING_JSON ou utilisez AI_MONTHLY_TOKEN_LIMIT."
+                    'Configurez AI_MODEL_PRICING_JSON (ou "free": true) ou '
+                    "AI_MONTHLY_TOKEN_LIMIT."
                 ),
             )
 
-        effective_req_usd = float(req_usd or 0.0)
+        # Global lock order: account FIRST, then reservation rows.
         acct = await self._lock_account(organization_id, period)
         await self._expire_stale_reservations(acct=acct, now_utc=now)
 
-        if self.settings.AI_MONTHLY_BUDGET_USD > 0:
-            projected_usd = float(acct.spent_usd) + float(acct.reserved_usd) + effective_req_usd
-            if projected_usd > float(self.settings.AI_MONTHLY_BUDGET_USD) + 1e-9:
+        historical_max = await self._historical_max_tokens(
+            organization_id=organization_id,
+            period_month=period,
+            provider=provider,
+            model=model,
+        )
+        base_req_tokens = max(default_tokens, int(estimated_tokens or 0), historical_max)
+        # Recompute final token & USD envelope from FINAL req_tokens AND max_attempts.
+        recomputed_usd, envelope_cost_status, req_tokens = estimate_reservation_envelope_decimal(
+            settings=self.settings,
+            provider=provider,
+            model=model,
+            reserved_tokens=base_req_tokens,
+            max_attempts=attempts,
+        )
+        effective_req_usd = recomputed_usd if recomputed_usd is not None else _ZERO_USD
+        budget_limit_dec = _to_dec(self.settings.AI_MONTHLY_BUDGET_USD)
+
+        if budget_limit_dec > _ZERO_USD:
+            projected_usd = _to_dec(acct.spent_usd) + _to_dec(acct.reserved_usd) + effective_req_usd
+            if projected_usd > budget_limit_dec:
                 await self.audit.record(
                     actor_user_id=user_id,
                     actor_type="user" if user_id else "system",
@@ -160,19 +282,21 @@ class AiBudgetService:
                     ip_address=ip_address,
                     details={
                         "period_month": period,
-                        "spent_usd": round(float(acct.spent_usd), 6),
-                        "reserved_usd": round(float(acct.reserved_usd), 6),
-                        "requested_envelope_usd": effective_req_usd,
-                        "monthly_budget_usd": self.settings.AI_MONTHLY_BUDGET_USD,
+                        "spent_usd": float(_to_dec(acct.spent_usd)),
+                        "reserved_usd": float(_to_dec(acct.reserved_usd)),
+                        "requested_envelope_usd": float(effective_req_usd),
+                        "max_attempts": attempts,
+                        "monthly_budget_usd": float(budget_limit_dec),
                     },
                 )
                 await self.session.commit()
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                     detail=(
-                        f"Budget mensuel AI Gateway insuffisant ({acct.spent_usd:.4f} dépensé + "
-                        f"{acct.reserved_usd:.4f} réservé / "
-                        f"{self.settings.AI_MONTHLY_BUDGET_USD:.2f} USD)."
+                        f"Budget mensuel AI Gateway insuffisant "
+                        f"({float(_to_dec(acct.spent_usd)):.4f} dépensé + "
+                        f"{float(_to_dec(acct.reserved_usd)):.4f} réservé / "
+                        f"{float(budget_limit_dec):.2f} USD)."
                     ),
                 )
 
@@ -193,6 +317,7 @@ class AiBudgetService:
                         "spent_tokens": int(acct.spent_tokens),
                         "reserved_tokens": int(acct.reserved_tokens),
                         "requested_envelope_tokens": req_tokens,
+                        "max_attempts": attempts,
                         "monthly_token_limit": self.settings.AI_MONTHLY_TOKEN_LIMIT,
                     },
                 )
@@ -206,9 +331,15 @@ class AiBudgetService:
                     ),
                 )
 
-        acct.reserved_usd = round(float(acct.reserved_usd) + effective_req_usd, 6)
+        acct.reserved_usd = (_to_dec(acct.reserved_usd) + effective_req_usd).quantize(
+            _USD_QUANT, rounding=ROUND_HALF_UP
+        )
         acct.reserved_tokens = int(acct.reserved_tokens) + req_tokens
 
+        effective_ttl = max(
+            int(self.settings.AI_RESERVATION_TTL_SECONDS),
+            int(ttl_seconds or 0),
+        )
         reservation = AiBudgetReservation(
             organization_id=organization_id,
             period_month=period,
@@ -221,8 +352,12 @@ class AiBudgetService:
             actual_usd=None,
             reserved_tokens=req_tokens,
             actual_tokens=0,
+            input_tokens=0,
+            output_tokens=0,
+            thinking_tokens=0,
+            cache_read_tokens=0,
             cost_status=envelope_cost_status,
-            expires_at=now + timedelta(seconds=self.settings.AI_RESERVATION_TTL_SECONDS),
+            expires_at=now + timedelta(seconds=effective_ttl),
         )
         self.session.add(reservation)
         await self.session.flush()
@@ -239,9 +374,11 @@ class AiBudgetService:
                 "period_month": period,
                 "provider": provider,
                 "model": model,
-                "reserved_usd": effective_req_usd,
+                "reserved_usd": float(effective_req_usd),
                 "reserved_tokens": req_tokens,
+                "max_attempts": attempts,
                 "cost_status": envelope_cost_status,
+                "ttl_seconds": effective_ttl,
             },
         )
         await self.session.commit()
@@ -256,6 +393,7 @@ class AiBudgetService:
         provider: str,
         model: str,
         draft_id: uuid.UUID | None = None,
+        commit: bool = True,
     ) -> GatewayUsage:
         """Reconcile a reservation with actual tokens and known/estimated/unavailable cost."""
         parsed = (
@@ -270,6 +408,20 @@ class AiBudgetService:
             usage=parsed,
         )
 
+        # Global lock order: lookup (non-locking) -> lock account FIRST -> lock reservation.
+        meta = (
+            await self.session.execute(
+                select(
+                    AiBudgetReservation.organization_id,
+                    AiBudgetReservation.period_month,
+                ).where(AiBudgetReservation.id == reservation_id)
+            )
+        ).one_or_none()
+        if meta is None:
+            return resolved
+
+        org_id, period_month = meta
+        acct = await self._lock_account(org_id, period_month)
         res = (
             await self.session.execute(
                 select(AiBudgetReservation)
@@ -280,46 +432,69 @@ class AiBudgetService:
         if res is None:
             return resolved
 
-        acct = await self._lock_account(res.organization_id, res.period_month)
         now = datetime.now(UTC)
+        prior_status = res.status
 
-        if res.status == "RESERVED":
+        if prior_status == "COMMITTED":
+            return resolved
+
+        if prior_status == "RELEASED" and not _has_reported_usage(resolved):
+            return resolved
+
+        if prior_status == "RESERVED":
             acct.reserved_usd = max(
-                0.0, round(float(acct.reserved_usd) - float(res.reserved_usd), 6)
+                _ZERO_USD,
+                (_to_dec(acct.reserved_usd) - _to_dec(res.reserved_usd)).quantize(
+                    _USD_QUANT, rounding=ROUND_HALF_UP
+                ),
             )
             acct.reserved_tokens = max(0, int(acct.reserved_tokens) - int(res.reserved_tokens))
-
-        if res.status in {"RESERVED", "EXPIRED"}:
-            acct.spent_tokens = int(acct.spent_tokens) + int(resolved.total_tokens)
-            acct.calls_count = int(acct.calls_count) + 1
-            if resolved.estimated_cost_usd is not None:
-                acct.spent_usd = round(
-                    float(acct.spent_usd) + float(resolved.estimated_cost_usd), 6
-                )
-            if resolved.cost_status == "unavailable":
-                acct.unknown_cost_calls = int(acct.unknown_cost_calls) + 1
-
-            res.status = "COMMITTED"
-            res.draft_id = draft_id
-            res.actual_tokens = int(resolved.total_tokens)
-            res.actual_usd = resolved.estimated_cost_usd
-            res.cost_status = resolved.cost_status
-            res.settled_at = now
-            await self.audit.record(
-                actor_user_id=res.user_id,
-                actor_type="user" if res.user_id else "system",
-                action="awa.llm.budget_committed",
-                target_type="ai_budget_reservation",
-                target_id=str(res.id),
-                status="success",
-                correlation_id=correlation_id_ctx.get(),
-                details={
-                    "period_month": res.period_month,
-                    "actual_tokens": resolved.total_tokens,
-                    "actual_usd": resolved.estimated_cost_usd,
-                    "cost_status": resolved.cost_status,
-                },
+        elif prior_status in {"EXPIRED", "RELEASED"}:
+            logger.warning(
+                "Late AI budget settlement for reservation %s in status %s (tokens=%s, usd=%s).",
+                res.id,
+                prior_status,
+                resolved.total_tokens,
+                resolved.estimated_cost_usd,
             )
+
+        self._apply_resolved_usage(
+            acct=acct,
+            res=res,
+            resolved=resolved,
+            draft_id=draft_id,
+            now=now,
+        )
+        action_name = (
+            "awa.llm.budget_late_settlement"
+            if prior_status in {"EXPIRED", "RELEASED"}
+            else "awa.llm.budget_committed"
+        )
+        await self.audit.record(
+            actor_user_id=res.user_id,
+            actor_type="user" if res.user_id else "system",
+            action=action_name,
+            target_type="ai_budget_reservation",
+            target_id=str(res.id),
+            status="success",
+            correlation_id=correlation_id_ctx.get(),
+            details={
+                "period_month": res.period_month,
+                "prior_status": prior_status,
+                "actual_tokens": resolved.total_tokens,
+                "input_tokens": resolved.input_tokens,
+                "output_tokens": resolved.output_tokens,
+                "thinking_tokens": resolved.thinking_tokens,
+                "cache_read_tokens": resolved.cache_read_tokens,
+                "reserved_tokens": int(res.reserved_tokens),
+                "overrun_tokens": max(0, int(resolved.total_tokens) - int(res.reserved_tokens)),
+                "actual_usd": resolved.estimated_cost_usd,
+                "cost_status": resolved.cost_status,
+            },
+        )
+        if commit:
+            await self.session.commit()
+        else:
             await self.session.flush()
         return resolved
 
@@ -328,8 +503,26 @@ class AiBudgetService:
         *,
         reservation_id: uuid.UUID,
         reason: str,
-    ) -> None:
-        """Release a reserved envelope back to the organization monthly account on error/timeout."""
+        partial_usage: dict[str, Any] | GatewayUsage | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        commit: bool = True,
+    ) -> GatewayUsage | None:
+        """Release a reserved envelope on error/timeout while still billing any consumed usage."""
+        # Global lock order: lookup (non-locking) -> lock account FIRST -> lock reservation.
+        meta = (
+            await self.session.execute(
+                select(
+                    AiBudgetReservation.organization_id,
+                    AiBudgetReservation.period_month,
+                ).where(AiBudgetReservation.id == reservation_id)
+            )
+        ).one_or_none()
+        if meta is None:
+            return None
+
+        org_id, period_month = meta
+        acct = await self._lock_account(org_id, period_month)
         res = (
             await self.session.execute(
                 select(AiBudgetReservation)
@@ -337,31 +530,104 @@ class AiBudgetService:
                 .with_for_update()
             )
         ).scalar_one_or_none()
-        if res is None or res.status != "RESERVED":
-            return
+        if res is None:
+            return None
 
-        acct = await self._lock_account(res.organization_id, res.period_month)
-        acct.reserved_usd = max(0.0, round(float(acct.reserved_usd) - float(res.reserved_usd), 6))
-        acct.reserved_tokens = max(0, int(acct.reserved_tokens) - int(res.reserved_tokens))
-        res.status = "RELEASED"
-        res.settled_at = datetime.now(UTC)
+        now = datetime.now(UTC)
+        resolved: GatewayUsage | None = None
+        if partial_usage is not None:
+            parsed = (
+                partial_usage
+                if isinstance(partial_usage, GatewayUsage)
+                else GatewayUsage.model_validate(partial_usage or {})
+            )
+            if _has_reported_usage(parsed):
+                resolved = resolve_usage_cost(
+                    settings=self.settings,
+                    provider=provider or res.provider_name,
+                    model=model or res.model_name,
+                    usage=parsed,
+                )
+
+        prior_status = res.status
+        if prior_status == "COMMITTED":
+            return resolved
+
+        if prior_status == "RESERVED":
+            acct.reserved_usd = max(
+                _ZERO_USD,
+                (_to_dec(acct.reserved_usd) - _to_dec(res.reserved_usd)).quantize(
+                    _USD_QUANT, rounding=ROUND_HALF_UP
+                ),
+            )
+            acct.reserved_tokens = max(0, int(acct.reserved_tokens) - int(res.reserved_tokens))
+        elif resolved is None:
+            return None
+
         res.failure_reason = reason[:500]
-        await self.audit.record(
-            actor_user_id=res.user_id,
-            actor_type="user" if res.user_id else "system",
-            action="awa.llm.budget_released",
-            target_type="ai_budget_reservation",
-            target_id=str(res.id),
-            status="success",
-            correlation_id=correlation_id_ctx.get(),
-            details={
-                "period_month": res.period_month,
-                "released_usd": res.reserved_usd,
-                "released_tokens": res.reserved_tokens,
-                "reason": res.failure_reason,
-            },
-        )
-        await self.session.commit()
+        if resolved is not None:
+            if prior_status in {"EXPIRED", "RELEASED"}:
+                logger.warning(
+                    "Billing partial usage on reservation %s after status %s (tokens=%s, usd=%s).",
+                    res.id,
+                    prior_status,
+                    resolved.total_tokens,
+                    resolved.estimated_cost_usd,
+                )
+            self._apply_resolved_usage(
+                acct=acct,
+                res=res,
+                resolved=resolved,
+                draft_id=None,
+                now=now,
+            )
+            await self.audit.record(
+                actor_user_id=res.user_id,
+                actor_type="user" if res.user_id else "system",
+                action="awa.llm.budget_released_with_usage",
+                target_type="ai_budget_reservation",
+                target_id=str(res.id),
+                status="success",
+                correlation_id=correlation_id_ctx.get(),
+                details={
+                    "period_month": res.period_month,
+                    "prior_status": prior_status,
+                    "released_usd": float(_to_dec(res.reserved_usd)),
+                    "released_tokens": int(res.reserved_tokens),
+                    "actual_tokens": resolved.total_tokens,
+                    "input_tokens": resolved.input_tokens,
+                    "output_tokens": resolved.output_tokens,
+                    "thinking_tokens": resolved.thinking_tokens,
+                    "cache_read_tokens": resolved.cache_read_tokens,
+                    "actual_usd": resolved.estimated_cost_usd,
+                    "cost_status": resolved.cost_status,
+                    "reason": res.failure_reason,
+                },
+            )
+        else:
+            res.status = "RELEASED"
+            res.settled_at = now
+            await self.audit.record(
+                actor_user_id=res.user_id,
+                actor_type="user" if res.user_id else "system",
+                action="awa.llm.budget_released",
+                target_type="ai_budget_reservation",
+                target_id=str(res.id),
+                status="success",
+                correlation_id=correlation_id_ctx.get(),
+                details={
+                    "period_month": res.period_month,
+                    "released_usd": float(_to_dec(res.reserved_usd)),
+                    "released_tokens": int(res.reserved_tokens),
+                    "reason": res.failure_reason,
+                },
+            )
+
+        if commit:
+            await self.session.commit()
+        else:
+            await self.session.flush()
+        return resolved
 
     async def get_monthly_status(
         self,
@@ -372,7 +638,6 @@ class AiBudgetService:
         """Read-only summary of monthly usage, active reservations, and cost availability."""
         now = now_utc or datetime.now(UTC)
         period = current_utc_month(now)
-        month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
         acct = (
             await self.session.execute(
@@ -386,7 +651,7 @@ class AiBudgetService:
         active_res_rows = (
             await self.session.execute(
                 select(
-                    func.coalesce(func.sum(AiBudgetReservation.reserved_usd), 0.0),
+                    func.coalesce(func.sum(AiBudgetReservation.reserved_usd), _ZERO_USD),
                     func.coalesce(func.sum(AiBudgetReservation.reserved_tokens), 0),
                 ).where(
                     AiBudgetReservation.organization_id == organization_id,
@@ -396,7 +661,7 @@ class AiBudgetService:
                 )
             )
         ).one()
-        active_reserved_usd = round(float(active_res_rows[0] or 0.0), 6)
+        active_reserved_usd = float(_to_dec(active_res_rows[0]))
         active_reserved_tokens = int(active_res_rows[1] or 0)
 
         status_counts = dict(
@@ -413,26 +678,15 @@ class AiBudgetService:
             ).all()
         )
 
-        drafts_rows = (
-            await self.session.execute(
-                select(AwaPlanDraft.usage_stats).where(
-                    AwaPlanDraft.organization_id == organization_id,
-                    AwaPlanDraft.created_at >= month_start,
-                    AwaPlanDraft.ai_gateway_connected.is_(True),
-                )
-            )
-        ).scalars().all()
-        in_tokens = 0
-        out_tokens = 0
-        for u in drafts_rows:
-            if isinstance(u, dict):
-                in_tokens += int(u.get("input_tokens") or 0)
-                out_tokens += int(u.get("output_tokens") or 0)
-
+        # Single consistent source of truth: AiBudgetAccount (UTC period_month).
+        in_tokens = int(acct.input_tokens) if acct else 0
+        out_tokens = int(acct.output_tokens) if acct else 0
+        thinking_tokens = int(acct.thinking_tokens) if acct else 0
+        cache_read_tokens = int(acct.cache_read_tokens) if acct else 0
         calls_count = int(acct.calls_count) if acct else 0
         total_tokens = int(acct.spent_tokens) if acct else 0
         unknown_cost_calls = int(acct.unknown_cost_calls) if acct else 0
-        known_usd = round(float(acct.spent_usd), 6) if acct else 0.0
+        known_usd = float(_to_dec(acct.spent_usd)) if acct else 0.0
 
         priced_calls = int(status_counts.get("known", 0)) + int(status_counts.get("estimated", 0))
         local_calls = int(status_counts.get("local_free", 0))
@@ -450,15 +704,32 @@ class AiBudgetService:
         else:
             overall, cost_usd = "known", known_usd
 
+        has_hard_limit = (
+            float(self.settings.AI_MONTHLY_BUDGET_USD) > 0.0
+            or int(self.settings.AI_MONTHLY_TOKEN_LIMIT) > 0
+        )
+        warning = (
+            None
+            if has_hard_limit
+            else (
+                "Aucun plafond mensuel actif (AI_MONTHLY_BUDGET_USD=0 et "
+                "AI_MONTHLY_TOKEN_LIMIT=0)."
+            )
+        )
+
         return {
             "period_month": period,
             "calls_count": calls_count,
             "input_tokens": in_tokens,
             "output_tokens": out_tokens,
+            "thinking_tokens": thinking_tokens,
+            "cache_read_tokens": cache_read_tokens,
             "total_tokens": total_tokens,
             "reserved_tokens": active_reserved_tokens,
             "reserved_usd": active_reserved_usd,
             "estimated_cost_usd": cost_usd,
             "cost_status": overall,
             "unknown_cost_calls": unknown_cost_calls,
+            "has_hard_limit": has_hard_limit,
+            "warning": warning,
         }

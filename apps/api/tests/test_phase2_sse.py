@@ -10,7 +10,6 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 
 from app.core.config import get_settings
 from app.modules.events.event_manager import (
-    acquire_sse_slot,
     get_active_sse_count,
     publish_event_to_redis,
     sse_event_stream,
@@ -79,7 +78,6 @@ async def test_sse_stream_replays_and_receives_live_redis_events_and_cleans_up(
     existing = (await api_client.get("/api/v1/events?since_sequence_id=0", headers=headers)).json()
     tip_before = max(0, existing["last_sequence_id"] - 1) if existing["items"] else 0
 
-    await acquire_sse_slot()
     stream = sse_event_stream(request=fake_request, settings=settings, last_event_id=tip_before)
 
     received_frames: list[str] = []
@@ -126,7 +124,6 @@ async def test_sse_handles_redis_errors_gracefully(
         return False
 
     fake_request = SimpleNamespace(is_disconnected=is_disconnected)
-    await acquire_sse_slot()
     stream = sse_event_stream(request=fake_request, settings=bad_settings, last_event_id=None)
 
     frames: list[str] = []

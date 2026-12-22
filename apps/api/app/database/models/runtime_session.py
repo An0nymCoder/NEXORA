@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -64,3 +64,15 @@ class RuntimeSession(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    lifecycle_state: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="CREATED", index=True
+    )
+    process_pid: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    resource_limits: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    resource_usage: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    restart_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    termination_reason: Mapped[str | None] = mapped_column(Text, nullable=True)

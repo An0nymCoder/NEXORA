@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+import hashlib
 import uuid
 from datetime import UTC, datetime
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.logging import correlation_id_ctx
 from app.database.models.agent import Agent
+from app.database.models.conversation import Conversation
 from app.database.models.department import Department
 from app.database.models.mission import Mission, MissionDependency, MissionLog
 from app.database.models.user import User
@@ -17,6 +19,7 @@ from app.modules.events.event_manager import persist_event, publish_event_to_red
 from app.modules.orchestration.delegation_policy import validate_delegation_target
 from app.modules.orchestration.dependencies import (
     get_unmet_dependencies,
+    validate_parent_hierarchy,
     would_create_cycle,
 )
 from app.modules.orchestration.state_machine import (
@@ -49,6 +52,22 @@ class MissionService:
         self.missions = MissionRepository(session)
         self.org_repo = OrganizationRepository(session)
         self.audit = AuditRepository(session)
+
+    async def _require_org_id(self) -> uuid.UUID:
+        org = await self.org_repo.get_organization_by_slug("nexora")
+        if org is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Organization not found."
+            )
+        return org.id
+
+    async def _get_org_mission(self, mission_id: uuid.UUID, org_id: uuid.UUID) -> Mission:
+        mission = await self.missions.get_by_id(mission_id)
+        if mission is None or mission.organization_id != org_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Mission introuvable."
+            )
+        return mission
 
     async def _load_org_lookups(
         self, org_id: uuid.UUID
@@ -210,11 +229,8 @@ class MissionService:
         return MissionListResponse(items=items, total=len(items), counts_by_status=counts)
 
     async def get_mission_detail(self, mission_id: uuid.UUID) -> MissionDetailResponse:
-        mission = await self.missions.get_by_id(mission_id)
-        if mission is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail="Mission introuvable."
-            )
+        org_id = await self._require_org_id()
+        mission = await self._get_org_mission(mission_id, org_id)
 
         subtasks_rows = await self.missions.list_subtasks(mission.id)
         dep_rows = await self.missions.list_dependencies(mission.id)
@@ -237,15 +253,15 @@ class MissionService:
         ip_address: str | None = None,
         delegating_agent: Agent | None = None,
         source_message_id: uuid.UUID | None = None,
+        approved_by_user_id: uuid.UUID | None = None,
+        approved_at: datetime | None = None,
+        commit: bool = True,
+        out_events: list[EventEnvelope] | None = None,
     ) -> MissionSummary:
-        org = await self.org_repo.get_organization_by_slug("nexora")
-        if org is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail="Organization not found."
-            )
+        org_id = await self._require_org_id()
 
         dept, ag = await self._resolve_dept_and_agent(
-            org_id=org.id,
+            org_id=org_id,
             department_slug=payload.department_slug,
             assigned_agent_slug=payload.assigned_agent_slug,
             actor=actor,
@@ -253,17 +269,44 @@ class MissionService:
             delegating_agent=delegating_agent,
         )
 
+        if payload.conversation_id is not None:
+            conv = (
+                await self.session.execute(
+                    select(Conversation).where(
+                        Conversation.id == payload.conversation_id,
+                        Conversation.organization_id == org_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if conv is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Conversation introuvable.",
+                )
+
         if payload.parent_mission_id is not None:
             parent = await self.missions.get_by_id(payload.parent_mission_id)
-            if parent is None or parent.organization_id != org.id:
+            if parent is None or parent.organization_id != org_id:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="Mission parente introuvable.",
                 )
+            parent_ok, parent_err = await validate_parent_hierarchy(
+                self.session,
+                parent_mission_id=parent.id,
+                organization_id=org_id,
+                max_depth=5,
+            )
+            if not parent_ok:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=parent_err,
+                )
 
         initial_status = "awaiting_approval" if payload.requires_ceo_approval else "planned"
+        approval_notes = (payload.approval_reason or "").strip()
         mission = Mission(
-            organization_id=org.id,
+            organization_id=org_id,
             conversation_id=payload.conversation_id,
             source_message_id=source_message_id,
             parent_mission_id=payload.parent_mission_id,
@@ -281,20 +324,26 @@ class MissionService:
             expected_deliverables=payload.expected_deliverables,
             acceptance_criteria=payload.acceptance_criteria,
             requires_ceo_approval=payload.requires_ceo_approval,
+            approval_notes=approval_notes,
+            approved_by_user_id=approved_by_user_id,
+            approved_at=approved_at,
             due_at=payload.due_at,
         )
         self.session.add(mission)
         await self.session.flush()
 
-        for dep_id in payload.depends_on_mission_ids:
+        for dep_id in dict.fromkeys(payload.depends_on_mission_ids):
             dep_mission = await self.missions.get_by_id(dep_id)
-            if dep_mission is None or dep_mission.organization_id != org.id:
+            if dep_mission is None or dep_mission.organization_id != org_id:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=f"Mission prérequise introuvable : {dep_id}",
                 )
             if await would_create_cycle(
-                self.session, mission_id=mission.id, depends_on_mission_id=dep_id
+                self.session,
+                mission_id=mission.id,
+                depends_on_mission_id=dep_id,
+                organization_id=org_id,
             ):
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
@@ -303,6 +352,21 @@ class MissionService:
             self.session.add(
                 MissionDependency(mission_id=mission.id, depends_on_mission_id=dep_id)
             )
+
+        log_details: dict[str, object] = {
+            "department_slug": dept.slug,
+            "assigned_agent_slug": ag.slug,
+        }
+        if payload.approval_reason:
+            log_details["approval_reason"] = payload.approval_reason.strip()
+        if payload.constraints:
+            log_details["constraints"] = list(payload.constraints)
+        if payload.complexity:
+            log_details["complexity"] = payload.complexity
+        if payload.estimated_effort:
+            log_details["estimated_effort"] = payload.estimated_effort
+        if payload.required_competencies:
+            log_details["required_competencies"] = list(payload.required_competencies)
 
         self.session.add(
             MissionLog(
@@ -313,7 +377,7 @@ class MissionService:
                 actor_user_id=actor.id,
                 actor_agent_id=delegating_agent.id if delegating_agent else None,
                 message=f"Mission créée et assignée à {ag.display_name} ({dept.name}).",
-                details={"department_slug": dept.slug, "assigned_agent_slug": ag.slug},
+                details=log_details,
             )
         )
 
@@ -357,10 +421,14 @@ class MissionService:
             correlation_id=corr_id,
             payload={"action": audit_entry.action, "target_type": "mission"},
         )
-        await self.session.commit()
-        await self.session.refresh(mission)
-
-        await self._publish_all([ev_created, ev_audit])
+        if commit:
+            await self.session.commit()
+            await self.session.refresh(mission)
+            await self._publish_all([ev_created, ev_audit])
+        else:
+            await self.session.flush()
+            if out_events is not None:
+                out_events.extend([ev_created, ev_audit])
         return (await self.serialize_missions([mission]))[0]
 
     async def transition_mission(
@@ -371,11 +439,8 @@ class MissionService:
         actor: User,
         ip_address: str | None = None,
     ) -> MissionDetailResponse:
-        mission = await self.missions.get_by_id(mission_id)
-        if mission is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail="Mission introuvable."
-            )
+        org_id = await self._require_org_id()
+        mission = await self._get_org_mission(mission_id, org_id)
 
         corr_id = correlation_id_ctx.get()
         current = mission.status
@@ -385,6 +450,7 @@ class MissionService:
             current_status=current,
             target_status=target,
             reopen=payload.reopen,
+            requires_ceo_approval=mission.requires_ceo_approval,
         )
         if not ok:
             await self.audit.record(
@@ -422,6 +488,8 @@ class MissionService:
                 await self.session.commit()
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=denial_msg)
             mission.approval_notes = payload.note.strip() or f"Approuvé par {actor.email}"
+            mission.approved_by_user_id = actor.id
+            mission.approved_at = datetime.now(UTC)
 
         # Enforce prerequisite DAG completion before running
         if target == "running":
@@ -521,11 +589,8 @@ class MissionService:
         actor: User,
         ip_address: str | None = None,
     ) -> MissionDetailResponse:
-        mission = await self.missions.get_by_id(mission_id)
-        if mission is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail="Mission introuvable."
-            )
+        org_id = await self._require_org_id()
+        mission = await self._get_org_mission(mission_id, org_id)
 
         awa = (
             await self.session.execute(
@@ -535,6 +600,11 @@ class MissionService:
                 )
             )
         ).scalar_one_or_none()
+        if awa is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Agent délégant Awa introuvable : délégation bloquée (fail-closed).",
+            )
 
         dept, ag = await self._resolve_dept_and_agent(
             org_id=mission.organization_id,
@@ -547,7 +617,7 @@ class MissionService:
 
         mission.department_id = dept.id
         mission.assigned_agent_id = ag.id
-        mission.delegated_by_agent_id = awa.id if awa else None
+        mission.delegated_by_agent_id = awa.id
         if payload.due_at is not None:
             mission.due_at = payload.due_at
         if payload.expected_result is not None:
@@ -561,7 +631,7 @@ class MissionService:
                 from_status=mission.status,
                 to_status=mission.status,
                 actor_user_id=actor.id,
-                actor_agent_id=awa.id if awa else None,
+                actor_agent_id=awa.id,
                 message=payload.note.strip()
                 or f"Mission déléguée à {ag.display_name} ({dept.name}).",
                 details={"department_slug": dept.slug, "assigned_agent_slug": ag.slug},
@@ -613,11 +683,8 @@ class MissionService:
         actor: User,
         ip_address: str | None = None,
     ) -> MissionDetailResponse:
-        mission = await self.missions.get_by_id(mission_id)
-        if mission is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail="Mission introuvable."
-            )
+        org_id = await self._require_org_id()
+        mission = await self._get_org_mission(mission_id, org_id)
 
         if payload.deliverable_ref is not None:
             refs = list(mission.deliverable_refs or [])
@@ -678,9 +745,25 @@ class MissionService:
         actor: User,
         ip_address: str | None = None,
     ) -> MissionDetailResponse:
+        org_id = await self._require_org_id()
+        # Serialize concurrent DAG mutations per organization to prevent race-created cycles.
+        lock_key = int.from_bytes(
+            hashlib.blake2b(org_id.bytes, digest_size=8).digest(),
+            "big",
+            signed=True,
+        )
+        await self.session.execute(
+            text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key}
+        )
+
         mission = await self.missions.get_by_id(mission_id)
         prereq = await self.missions.get_by_id(payload.depends_on_mission_id)
-        if mission is None or prereq is None or mission.organization_id != prereq.organization_id:
+        if (
+            mission is None
+            or prereq is None
+            or mission.organization_id != org_id
+            or prereq.organization_id != org_id
+        ):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Mission ou dépendance introuvable.",
@@ -691,6 +774,7 @@ class MissionService:
             self.session,
             mission_id=mission.id,
             depends_on_mission_id=prereq.id,
+            organization_id=org_id,
         ):
             await self.audit.record(
                 actor_user_id=actor.id,

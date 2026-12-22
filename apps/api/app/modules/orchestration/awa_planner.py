@@ -304,7 +304,9 @@ _DOMAIN_SPECS: dict[str, _DomainSpec] = {
             "visuel",
             "miniature",
             "audio",
-            "son",
+            "design sonore",
+            "mixage",
+            "bande-son",
             "storyboard",
             "3d",
             "blender",
@@ -317,7 +319,7 @@ _DOMAIN_SPECS: dict[str, _DomainSpec] = {
             "motion_design": (
                 "motion", "animation", "after effects", "storyboard", "2d", "3d", "blender"
             ),
-            "sound_color": ("audio", "mixage", "son", "color", "étalonnage"),
+            "sound_color": ("audio", "mixage", "design sonore", "bande-son", "color", "étalonnage"),
             "brand_logo": ("logo", "branding", "identité", "identite", "charte", "svg", "visuel"),
         },
         default_competencies=["video_editing", "motion_design", "brand_logo"],
@@ -349,7 +351,8 @@ _DOMAIN_SPECS: dict[str, _DomainSpec] = {
             "linkedin",
             "instagram",
             "facebook",
-            "x",
+            "x.com",
+            "réseau x",
             "twitter",
             "tiktok",
             "post",
@@ -709,7 +712,7 @@ def select_approved_skills_for_domain(
         part
         for comp in competencies
         for part in comp.lower().replace("-", "_").split("_")
-        if len(part) >= 2
+        if len(part) >= 2 and part not in _STOPWORDS
     }
 
     scored: list[tuple[int, ApprovedSkillCandidate, str]] = []
@@ -731,7 +734,9 @@ def select_approved_skills_for_domain(
                 " ".join(t.lower() for t in skill.tags),
             ]
         )
-        token_hits = [tok for tok in request_tokens | comp_tokens if tok in haystack]
+        token_hits = [
+            tok for tok in (request_tokens | comp_tokens) if _contains_keyword(haystack, tok)
+        ]
         relevance = 0
         if skill.domain == domain_slug:
             relevance += 30

@@ -93,7 +93,7 @@ async def dispatch_awa_plan(
     conversation_id: uuid.UUID,
     payload: DispatchPlanRequest,
     request: Request,
-    current_user: Annotated[User, Depends(require_permission("mission:delegate"))],
+    current_user: Annotated[User, Depends(require_permission("awa:approve"))],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> list[MissionSummary]:

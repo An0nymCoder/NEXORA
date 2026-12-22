@@ -14,6 +14,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
@@ -205,4 +206,87 @@ class MissionSkillSelection(UUIDPrimaryKeyMixin, Base):
         DateTime(timezone=True),
         nullable=False,
         server_default=func.now(),
+    )
+
+
+class SkillExecution(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Audit and traceability record for every prepared or simulated skill execution."""
+
+    __tablename__ = "skill_executions"
+    __table_args__ = (
+        Index("ix_skill_executions_org_mission", "organization_id", "mission_id"),
+        Index("ix_skill_executions_skill_status", "skill_id", "status"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("organization.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    mission_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("missions.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    skill_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("skills.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    agent_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("agents.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    skill_slug: Mapped[str] = mapped_column(String(140), nullable=False)
+    skill_version: Mapped[str] = mapped_column(String(64), nullable=False, default="1.0.0")
+    sha256_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    granted_permissions: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="prepared")
+    is_simulated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    result_summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    executed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+
+
+class AgentSkill(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Normalized binding between an agent and a catalog skill within an organization."""
+
+    __tablename__ = "agent_skills"
+    __table_args__ = (
+        UniqueConstraint("agent_id", "skill_id", name="uq_agent_skills_agent_skill"),
+        Index("ix_agent_skills_org_agent", "organization_id", "agent_id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("organization.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    agent_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("agents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    skill_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("skills.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default=text("true"),
     )

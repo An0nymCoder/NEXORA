@@ -11,6 +11,7 @@ from app.database.models.agent import Agent
 from app.database.models.department import Department
 from app.database.models.user import User
 from app.modules.events.event_manager import persist_event, publish_event_to_redis
+from app.modules.phase5.access import accessible_organization_ids, assert_org_access
 from app.repositories.audit_repository import AuditRepository
 from app.repositories.organization_repository import OrganizationRepository
 from app.schemas.organization import (
@@ -82,8 +83,22 @@ class OrganizationService:
         self.repo = OrganizationRepository(session)
         self.audit = AuditRepository(session)
 
-    async def get_overview(self) -> OrganizationOverviewResponse:
-        org = await self.repo.get_organization_by_slug("nexora")
+    async def _resolve_org(self, actor: User | None = None):
+        if actor is not None:
+            allowed = await accessible_organization_ids(self.session, actor)
+            if allowed is not None:
+                if not allowed:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Aucune organisation accessible pour cet utilisateur.",
+                    )
+                return await self.repo.get_organization_by_id(next(iter(allowed)))
+        return await self.repo.get_organization_by_slug("nexora")
+
+    async def get_overview(
+        self, *, actor: User | None = None
+    ) -> OrganizationOverviewResponse:
+        org = await self._resolve_org(actor)
         if org is None:
             return OrganizationOverviewResponse(
                 organization=None,
@@ -152,11 +167,12 @@ class OrganizationService:
         actor: User,
         ip_address: str | None = None,
     ) -> OrganizationSummary:
-        org = await self.repo.get_organization_by_slug("nexora")
+        org = await self._resolve_org(actor)
         if org is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Organization not found."
             )
+        await assert_org_access(self.session, actor, org.id)
 
         changes: dict[str, dict[str, str]] = {}
         if payload.name is not None and payload.name.strip() != org.name:
@@ -208,16 +224,23 @@ class OrganizationService:
 
         return OrganizationSummary.model_validate(org)
 
-    async def list_departments(self) -> list[DepartmentSummary]:
-        overview = await self.get_overview()
+    async def list_departments(self, *, actor: User | None = None) -> list[DepartmentSummary]:
+        overview = await self.get_overview(actor=actor)
         return overview.departments
 
-    async def get_department_detail(self, department_id: uuid.UUID) -> DepartmentDetailResponse:
+    async def get_department_detail(
+        self,
+        department_id: uuid.UUID,
+        *,
+        actor: User | None = None,
+    ) -> DepartmentDetailResponse:
         dept = await self.repo.get_department_by_id(department_id)
         if dept is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Department not found."
             )
+        if actor is not None:
+            await assert_org_access(self.session, actor, dept.organization_id)
 
         agents = await self.repo.list_agents(dept.organization_id, department_slug=dept.slug)
         lead_model: Agent | None = None
@@ -258,6 +281,7 @@ class OrganizationService:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Department not found."
             )
+        await assert_org_access(self.session, actor, dept.organization_id)
 
         changes: dict[str, dict[str, str]] = {}
         if payload.name is not None and payload.name.strip() != dept.name:
@@ -323,6 +347,7 @@ class OrganizationService:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Department not found."
             )
+        await assert_org_access(self.session, actor, dept.organization_id)
 
         corr_id = correlation_id_ctx.get()
         if not dept.is_operational or dept.slug == "management":
@@ -369,7 +394,7 @@ class OrganizationService:
                 ),
             )
 
-        await self.audit.record(
+        audit_entry = await self.audit.record(
             actor_user_id=actor.id,
             actor_type="user",
             action="department.deleted",
@@ -380,17 +405,42 @@ class OrganizationService:
             ip_address=ip_address,
             details={"slug": dept.slug},
         )
+        dept_event = await persist_event(
+            self.session,
+            event_type="department.deleted",
+            aggregate_type="department",
+            aggregate_id=str(dept.id),
+            organization_id=dept.organization_id,
+            actor_id=str(actor.id),
+            correlation_id=corr_id,
+            payload={"slug": dept.slug, "name": dept.name},
+        )
+        audit_event = await persist_event(
+            self.session,
+            event_type="audit.created",
+            aggregate_type="audit_log",
+            aggregate_id=str(audit_entry.id),
+            organization_id=dept.organization_id,
+            actor_id=str(actor.id),
+            correlation_id=corr_id,
+            payload={"action": audit_entry.action, "target_type": audit_entry.target_type},
+        )
         await self.session.delete(dept)
         await self.session.commit()
+
+        if self.settings:
+            await publish_event_to_redis(dept_event, self.settings)
+            await publish_event_to_redis(audit_event, self.settings)
 
     async def list_agents(
         self,
         *,
+        actor: User | None = None,
         department_slug: str | None = None,
         phase: int | None = None,
         is_enabled: bool | None = None,
     ) -> list[AgentSummary]:
-        org = await self.repo.get_organization_by_slug("nexora")
+        org = await self._resolve_org(actor)
         if org is None:
             return []
 
@@ -404,10 +454,17 @@ class OrganizationService:
         )
         return [_to_agent_summary(ag, dept_map[ag.department_id]) for ag in agents]
 
-    async def get_agent_detail(self, agent_id: uuid.UUID) -> AgentSummary:
+    async def get_agent_detail(
+        self,
+        agent_id: uuid.UUID,
+        *,
+        actor: User | None = None,
+    ) -> AgentSummary:
         ag = await self.repo.get_agent_by_id(agent_id)
         if ag is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found.")
+        if actor is not None:
+            await assert_org_access(self.session, actor, ag.organization_id)
         dept = await self.repo.get_department_by_id(ag.department_id)
         if dept is None:
             raise HTTPException(
@@ -426,19 +483,20 @@ class OrganizationService:
         ag = await self.repo.get_agent_by_id(agent_id)
         if ag is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found.")
+        await assert_org_access(self.session, actor, ag.organization_id)
         dept = await self.repo.get_department_by_id(ag.department_id)
         assert dept is not None
 
         corr_id = correlation_id_ctx.get()
 
-        # Enforce Phase 2 governance invariants strictly on the server
+        # Enforce governance lock invariants strictly on the server for both Phase 1 & 2.
         violations: list[str] = []
         if payload.is_executable is not None and payload.is_executable != ag.is_executable:
-            violations.append("is_executable_cannot_be_enabled_in_phase_2")
+            violations.append("is_executable_locked_by_governance")
         if payload.is_enabled is not None and payload.is_enabled != ag.is_enabled:
-            violations.append("agent_activation_state_locked_in_phase_2")
+            violations.append(f"agent_activation_state_locked_in_phase_{ag.phase}")
         if payload.status is not None and payload.status != ag.status:
-            violations.append("agent_status_locked_in_phase_2")
+            violations.append(f"agent_status_locked_in_phase_{ag.phase}")
         if payload.exclusions is not None:
             violations.append("exclusions_locked_by_governance")
         if payload.governance_rules is not None:
@@ -454,13 +512,13 @@ class OrganizationService:
                 status="denied",
                 correlation_id=corr_id,
                 ip_address=ip_address,
-                details={"slug": ag.slug, "violations": violations},
+                details={"slug": ag.slug, "phase": ag.phase, "violations": violations},
             )
             await self.session.commit()
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=(
-                    "Modification interdite par les règles de gouvernance Phase 2 : "
+                    f"Modification interdite par les règles de gouvernance (Phase {ag.phase}) : "
                     + ", ".join(violations)
                 ),
             )

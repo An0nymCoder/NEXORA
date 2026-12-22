@@ -24,6 +24,7 @@ class AuditRepository:
         target_type: str,
         target_id: str | None = None,
         actor_user_id: uuid.UUID | None = None,
+        organization_id: uuid.UUID | None = None,
         actor_type: str = "user",
         status: str = "success",
         correlation_id: str | None = None,
@@ -32,6 +33,7 @@ class AuditRepository:
     ) -> AuditLog:
         entry = AuditLog(
             actor_user_id=actor_user_id,
+            organization_id=organization_id,
             actor_type=actor_type,
             action=action,
             target_type=target_type,
@@ -54,6 +56,7 @@ class AuditRepository:
         target_type: str | None = None,
         status: str | None = None,
         actor_user_id: uuid.UUID | None = None,
+        organization_ids: set[uuid.UUID] | list[uuid.UUID] | None = None,
         correlation_id: str | None = None,
         date_from: datetime | None = None,
         date_to: datetime | None = None,
@@ -62,6 +65,11 @@ class AuditRepository:
         count_stmt = select(func.count()).select_from(AuditLog)
 
         filters = []
+        if organization_ids is not None:
+            allowed = list(organization_ids)
+            if not allowed:
+                return [], 0
+            filters.append(AuditLog.organization_id.in_(allowed))
         if action:
             filters.append(AuditLog.action.ilike(f"%{action.strip()}%"))
         if target_type:

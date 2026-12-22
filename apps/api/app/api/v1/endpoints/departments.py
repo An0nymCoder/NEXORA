@@ -22,23 +22,23 @@ router = APIRouter(prefix="/departments", tags=["departments"])
 
 @router.get("", response_model=list[DepartmentSummary])
 async def list_departments(
-    _current_user: Annotated[User, Depends(require_permission("department:read"))],
+    current_user: Annotated[User, Depends(require_permission("department:read"))],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> list[DepartmentSummary]:
     """List all departments with operational flag, lead info, and agent counts."""
     service = OrganizationService(session=session)
-    return await service.list_departments()
+    return await service.list_departments(actor=current_user)
 
 
 @router.get("/{department_id}", response_model=DepartmentDetailResponse)
 async def get_department_detail(
     department_id: uuid.UUID,
-    _current_user: Annotated[User, Depends(require_permission("department:read"))],
+    current_user: Annotated[User, Depends(require_permission("department:read"))],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> DepartmentDetailResponse:
     """Return full department details, lead, and attached Phase 1/2 agents."""
     service = OrganizationService(session=session)
-    return await service.get_department_detail(department_id)
+    return await service.get_department_detail(department_id, actor=current_user)
 
 
 @router.patch("/{department_id}", response_model=DepartmentDetailResponse)
@@ -67,9 +67,10 @@ async def delete_department(
     request: Request,
     current_user: Annotated[User, Depends(require_permission("department:delete"))],
     session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> Response:
     """Delete an operational department only if it has zero attached agents."""
-    service = OrganizationService(session=session)
+    service = OrganizationService(session=session, settings=settings)
     client_ip = request.client.host if request.client else None
     await service.delete_department(
         department_id=department_id,

@@ -149,12 +149,12 @@ def compute_orchestration_status(statuses: list[str]) -> str:
 
 
 async def is_mission_approved(session: AsyncSession, mission: Mission) -> bool:
-    """Return True if the mission's plan was approved and is not awaiting CEO approval."""
+    """Return True if the mission has structured CEO approval or requires none."""
     if mission.status in {"draft", "awaiting_approval", "cancelled", "failed"}:
         return False
-    if not mission.requires_ceo_approval:
+    if mission.approved_by_user_id is not None and mission.approved_at is not None:
         return True
-    if mission.approval_notes.strip():
+    if not mission.requires_ceo_approval:
         return True
     draft_rows = (
         await session.execute(
@@ -171,8 +171,6 @@ async def is_valid_active_lead(agent: Agent | None, department_id: uuid.UUID) ->
     if agent is None:
         return False
     if agent.phase != 1 or not agent.is_lead or not agent.is_enabled:
-        return False
-    if agent.is_executable:
         return False
     if agent.status.lower() in UNAVAILABLE_AGENT_STATUSES:
         return False

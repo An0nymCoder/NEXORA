@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime
+from typing import Any
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, select
@@ -21,6 +23,7 @@ from app.database.models.department import Department
 from app.database.models.mission import Mission, MissionLog
 from app.database.models.skill import MissionSkillSelection, Skill
 from app.database.models.user import User
+from app.database.session import get_session_factory
 from app.modules.events.event_manager import persist_event, publish_event_to_redis
 from app.modules.orchestration.delegation_policy import validate_delegation_target
 from app.modules.phase5.access import (
@@ -38,6 +41,8 @@ from app.schemas.phase5 import (
     AssignmentReassignRequest,
     TaskAssignmentItem,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class DelegationService:
@@ -113,10 +118,13 @@ class DelegationService:
     async def _serialize_one(self, row: TaskAssignment) -> TaskAssignmentItem:
         return (await self._serialize_assignments([row]))[0]
 
-    async def _get_mission(self, mission_id: uuid.UUID) -> Mission:
-        mission = (
-            await self.session.execute(select(Mission).where(Mission.id == mission_id))
-        ).scalar_one_or_none()
+    async def _get_mission(
+        self, mission_id: uuid.UUID, *, for_update: bool = False
+    ) -> Mission:
+        stmt = select(Mission).where(Mission.id == mission_id)
+        if for_update:
+            stmt = stmt.with_for_update()
+        mission = (await self.session.execute(stmt)).scalar_one_or_none()
         if mission is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Mission introuvable."
@@ -147,6 +155,8 @@ class DelegationService:
             )
         ).all()
         for selection, skill in rows:
+            if not selection.is_active:
+                continue
             if skill.status != "APPROVED" or skill.source_modified_detected:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
@@ -155,31 +165,71 @@ class DelegationService:
                         "ou a été modifié."
                     ),
                 )
-            if not selection.is_active:
-                continue
+
+    async def _record_denied_audit_isolated(
+        self,
+        *,
+        action: str,
+        target_type: str,
+        target_id: str,
+        actor_user_id: uuid.UUID | None = None,
+        correlation_id: str | None = None,
+        ip_address: str | None = None,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        """Persist a denial audit entry in a dedicated transaction.
+
+        Prevents premature commits of unrelated pending changes in the caller session
+        and guarantees the HTTP 403 denial stays fail-closed if audit storage fails.
+        """
+        try:
+            factory = get_session_factory()
+            async with factory() as audit_session:
+                repo = AuditRepository(audit_session)
+                await repo.record(
+                    actor_user_id=actor_user_id,
+                    actor_type="user",
+                    action=action,
+                    target_type=target_type,
+                    target_id=target_id,
+                    status="denied",
+                    correlation_id=correlation_id or correlation_id_ctx.get(),
+                    ip_address=ip_address,
+                    details=details,
+                )
+                await audit_session.commit()
+        except Exception:
+            logger.exception(
+                "Failed to persist isolated denial audit entry",
+                extra={"extra_data": {"action": action, "target_id": target_id}},
+            )
 
     async def _validate_target(
-        self, *, mission: Mission, agent: Agent, department: Department
+        self,
+        *,
+        mission: Mission,
+        agent: Agent,
+        department: Department,
+        actor_user_id: uuid.UUID | None = None,
+        correlation_id: str | None = None,
+        ip_address: str | None = None,
     ) -> None:
         if agent.organization_id != mission.organization_id:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Attribution refusée : agent hors organisation.",
             )
-        if agent.is_executable:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Attribution refusée : un agent exécutable ne peut être affecté en Phase 5.",
-            )
         ok, reason = validate_delegation_target(
             department=department, target_agent=agent, delegating_agent=None
         )
         if not ok:
-            await self.audit.record(
+            await self._record_denied_audit_isolated(
                 action="delegation.target.denied",
                 target_type="agent",
                 target_id=str(agent.id),
-                status="denied",
+                actor_user_id=actor_user_id,
+                correlation_id=correlation_id,
+                ip_address=ip_address,
                 details={"reason": reason, "mission_id": str(mission.id)},
             )
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=reason)
@@ -229,7 +279,7 @@ class DelegationService:
         actor: User,
         ip_address: str | None = None,
     ) -> TaskAssignmentItem:
-        mission = await self._get_mission(payload.mission_id)
+        mission = await self._get_mission(payload.mission_id, for_update=True)
         await assert_org_access(self.session, actor, mission.organization_id)
         existing_by_key = await self._lookup_idempotency(
             mission.organization_id, payload.idempotency_key
@@ -243,6 +293,19 @@ class DelegationService:
                 await self.session.execute(select(Agent).where(Agent.id == active.agent_id))
             ).scalar_one_or_none()
             if current_agent is not None and current_agent.slug == payload.agent_slug.strip():
+                current_dept = (
+                    await self.session.execute(
+                        select(Department).where(Department.id == current_agent.department_id)
+                    )
+                ).scalar_one()
+                await self._validate_target(
+                    mission=mission,
+                    agent=current_agent,
+                    department=current_dept,
+                    actor_user_id=actor.id,
+                    correlation_id=correlation_id_ctx.get(),
+                    ip_address=ip_address,
+                )
                 return await self._serialize_one(active)
             return await self._reassign_internal(
                 mission=mission,
@@ -274,7 +337,7 @@ class DelegationService:
         actor: User,
         ip_address: str | None = None,
     ) -> TaskAssignmentItem:
-        mission = await self._get_mission(mission_id)
+        mission = await self._get_mission(mission_id, for_update=True)
         await assert_org_access(self.session, actor, mission.organization_id)
         existing_by_key = await self._lookup_idempotency(
             mission.organization_id, payload.idempotency_key
@@ -326,7 +389,14 @@ class DelegationService:
                 select(Department).where(Department.id == agent.department_id)
             )
         ).scalar_one()
-        await self._validate_target(mission=mission, agent=agent, department=department)
+        await self._validate_target(
+            mission=mission,
+            agent=agent,
+            department=department,
+            actor_user_id=actor.id,
+            correlation_id=corr_id,
+            ip_address=ip_address,
+        )
 
         if mission.department_id != department.id:
             if not ceo_approved:
@@ -498,7 +568,7 @@ class DelegationService:
             )
 
         governance_record = None
-        if ceo_approved:
+        if sensitive and ceo_approved and is_ceo_user(actor):
             governance_record = GovernanceRequest(
                 organization_id=mission.organization_id,
                 mission_id=mission.id,
@@ -519,7 +589,7 @@ class DelegationService:
             active=active,
             target_slug=target_slug,
             reason=reason,
-            ceo_approved=True,
+            ceo_approved=ceo_approved,
             idempotency_key=idempotency_key,
             actor=actor,
             ip_address=ip_address,
@@ -537,18 +607,15 @@ class DelegationService:
         reason: str,
         target_slug: str,
     ) -> None:
-        await self.audit.record(
-            actor_user_id=actor.id,
-            actor_type="user",
+        await self._record_denied_audit_isolated(
             action="delegation.reassignment.denied",
             target_type="mission",
             target_id=str(mission.id),
-            status="denied",
+            actor_user_id=actor.id,
             correlation_id=corr_id,
             ip_address=ip_address,
             details={"reason": reason, "target_agent_slug": target_slug},
         )
-        await self.session.commit()
 
     async def _recompute_if_orchestrated(
         self,
@@ -560,7 +627,9 @@ class DelegationService:
     ) -> None:
         orchestration = (
             await self.session.execute(
-                select(Orchestration).where(Orchestration.mission_id == mission.id)
+                select(Orchestration)
+                .where(Orchestration.mission_id == mission.id)
+                .with_for_update()
             )
         ).scalars().first()
         if orchestration is None:
@@ -575,7 +644,9 @@ class DelegationService:
             if task is not None:
                 orchestration = (
                     await self.session.execute(
-                        select(Orchestration).where(Orchestration.id == task.orchestration_id)
+                        select(Orchestration)
+                        .where(Orchestration.id == task.orchestration_id)
+                        .with_for_update()
                     )
                 ).scalar_one_or_none()
         if orchestration is None:
@@ -610,7 +681,9 @@ class DelegationService:
     ) -> TaskAssignmentItem:
         assignment = (
             await self.session.execute(
-                select(TaskAssignment).where(TaskAssignment.id == assignment_id)
+                select(TaskAssignment)
+                .where(TaskAssignment.id == assignment_id)
+                .with_for_update()
             )
         ).scalar_one_or_none()
         if assignment is None:
@@ -627,6 +700,16 @@ class DelegationService:
         assignment.status = "CANCELLED"
         assignment.ended_at = datetime.now(UTC)
         mission = await self._get_mission(assignment.mission_id)
+        if assignment.orchestration_task_id is not None:
+            orch_task = (
+                await self.session.execute(
+                    select(OrchestrationTask).where(
+                        OrchestrationTask.id == assignment.orchestration_task_id
+                    )
+                )
+            ).scalar_one_or_none()
+            if orch_task is not None and orch_task.assigned_agent_id == assignment.agent_id:
+                orch_task.assigned_agent_id = None
         self.session.add(
             MissionLog(
                 mission_id=mission.id,

@@ -77,6 +77,7 @@ COLLABORATION_STATUSES: tuple[str, ...] = (
     "PENDING",
     "ACCEPTED",
     "REJECTED",
+    "COMPLETED",
     "CANCELLED",
 )
 
@@ -144,6 +145,18 @@ FORBIDDEN_MESSAGE_PAYLOAD_KEYS: frozenset[str] = frozenset(
         "ceo_approval",
         "approve",
         "system_prompt_override",
+        "api_key",
+        "apikey",
+        "password",
+        "password_hash",
+        "ceo_initial_password",
+        "secret",
+        "jwt_secret_key",
+        "private_key",
+        "access_token",
+        "refresh_token",
+        "token",
+        "authorization",
     }
 )
 

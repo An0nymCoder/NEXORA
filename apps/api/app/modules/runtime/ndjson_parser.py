@@ -100,8 +100,8 @@ class AntigravityNdjsonParser:
                 raw_event_kind="init",
             )
         ]
-        # Hard security invariant: never tolerate inherited always-proceed mode.
-        if observed == "always-proceed":
+        # Hard security invariant: strict allowlist — reject anything except 'strict'.
+        if observed is None or observed.strip().lower() != "strict":
             events.append(
                 RuntimeEvent(
                     event_type="runtime.error",
@@ -112,8 +112,8 @@ class AntigravityNdjsonParser:
                     observed_permission_mode=observed,
                     error_code="PERMISSION_MODE_VIOLATION",
                     error_message=(
-                        "Runtime reported forbidden permission_mode='always-proceed'; "
-                        "strict isolation enforced by NEXORA."
+                        f"Runtime reported unauthorized permission_mode={observed!r}; "
+                        "only 'strict' is permitted by NEXORA."
                     ),
                     raw_event_kind="init",
                 )
@@ -262,13 +262,22 @@ class AntigravityNdjsonParser:
         ]
 
 
+def _safe_nonneg_int(value: object) -> int:
+    if isinstance(value, bool) or value is None:
+        return 0
+    try:
+        return max(0, int(value))  # type: ignore[arg-type]
+    except (ValueError, TypeError):
+        return 0
+
+
 def _parse_usage(raw: object) -> RuntimeUsageStats | None:
     if not isinstance(raw, dict):
         return None
     return RuntimeUsageStats(
-        input_tokens=max(0, int(raw.get("input_tokens") or 0)),
-        output_tokens=max(0, int(raw.get("output_tokens") or 0)),
-        thinking_tokens=max(0, int(raw.get("thinking_tokens") or 0)),
-        cache_read_tokens=max(0, int(raw.get("cache_read_tokens") or 0)),
-        total_tokens=max(0, int(raw.get("total_tokens") or 0)),
+        input_tokens=_safe_nonneg_int(raw.get("input_tokens")),
+        output_tokens=_safe_nonneg_int(raw.get("output_tokens")),
+        thinking_tokens=_safe_nonneg_int(raw.get("thinking_tokens")),
+        cache_read_tokens=_safe_nonneg_int(raw.get("cache_read_tokens")),
+        total_tokens=_safe_nonneg_int(raw.get("total_tokens")),
     )

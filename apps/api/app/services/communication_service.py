@@ -18,6 +18,7 @@ from app.modules.events.event_manager import persist_event, publish_event_to_red
 from app.modules.phase5.access import (
     accessible_organization_ids_subquery,
     assert_org_access,
+    is_ceo_user,
 )
 from app.modules.phase5.constants import (
     FORBIDDEN_MESSAGE_PAYLOAD_KEYS,
@@ -136,13 +137,15 @@ class CommunicationService:
         return (await self._serialize_messages([row]))[0]
 
     def _is_global_reader(self, actor: User) -> bool:
-        return bool(actor.is_superuser) or actor.role.lower() == "ceo"
+        return is_ceo_user(actor)
 
     async def _prepare_message(
         self, payload: MessageCreateRequest, actor: User
     ) -> tuple[AgentMessage, list[EventEnvelope]]:
         mission = (
-            await self.session.execute(select(Mission).where(Mission.id == payload.mission_id))
+            await self.session.execute(
+                select(Mission).where(Mission.id == payload.mission_id).with_for_update()
+            )
         ).scalar_one_or_none()
         if mission is None:
             raise HTTPException(
@@ -186,6 +189,18 @@ class CommunicationService:
             if subtask is None or subtask.organization_id != mission.organization_id:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND, detail="Sous-tâche introuvable."
+                )
+
+        if payload.reply_to_message_id is not None:
+            parent_msg = (
+                await self.session.execute(
+                    select(AgentMessage).where(AgentMessage.id == payload.reply_to_message_id)
+                )
+            ).scalar_one_or_none()
+            if parent_msg is None or parent_msg.organization_id != mission.organization_id:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Message parent introuvable.",
                 )
 
         if payload.idempotency_key:
@@ -235,10 +250,14 @@ class CommunicationService:
             recipient_agent = await self._resolve_agent(
                 mission.organization_id, payload.recipient_agent_slug
             )
-            if not (recipient_agent.phase == 1 and recipient_agent.is_enabled):
+            if not (
+                recipient_agent.phase == 1
+                and recipient_agent.is_enabled
+                and recipient_agent.is_lead
+            ):
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Destinataire agent non autorisé (Phase 1 activée requise).",
+                    detail="Destinataire agent non autorisé (responsable Phase 1 activé requis).",
                 )
             if sender_agent is not None and recipient_agent.id == sender_agent.id:
                 raise HTTPException(
@@ -469,7 +488,9 @@ class CommunicationService:
     ) -> MessageReadResponse:
         message = (
             await self.session.execute(
-                select(AgentMessage).where(AgentMessage.id == message_id)
+                select(AgentMessage)
+                .where(AgentMessage.id == message_id)
+                .with_for_update()
             )
         ).scalar_one_or_none()
         if message is None:
@@ -492,6 +513,44 @@ class CommunicationService:
         return MessageReadResponse(
             message=await self.serialize_one(message), marked_read=marked
         )
+
+    async def archive_message(
+        self, *, message_id: uuid.UUID, actor: User
+    ) -> AgentMessageItem:
+        message = (
+            await self.session.execute(
+                select(AgentMessage)
+                .where(AgentMessage.id == message_id)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if message is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Message introuvable."
+            )
+        await assert_org_access(self.session, actor, message.organization_id)
+        if not self._is_global_reader(actor):
+            if actor.id not in {message.sender_user_id, message.recipient_user_id}:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Accès refusé : ce message ne vous est pas adressé.",
+                )
+        if message.status != "ARCHIVED":
+            message.status = "ARCHIVED"
+            message.read_at = message.read_at or datetime.now(UTC)
+            await self.audit.record(
+                actor_user_id=actor.id,
+                actor_type="user",
+                action="communication.message.archived",
+                target_type="agent_message",
+                target_id=str(message.id),
+                status="success",
+                correlation_id=correlation_id_ctx.get(),
+                details={"mission_id": str(message.mission_id)},
+            )
+            await self.session.commit()
+            await self.session.refresh(message)
+        return await self.serialize_one(message)
 
     async def list_conversations(
         self, *, actor: User, page: int = 1, page_size: int = 25

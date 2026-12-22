@@ -32,20 +32,7 @@ async def get_user_permissions(session: AsyncSession, user: User) -> set[str]:
         .where(UserRole.user_id == user.id)
     )
     rows = await session.execute(stmt)
-    codes = {row[0] for row in rows.fetchall()}
-
-    # If user_roles has not been explicitly populated yet for a standard role, check role name.
-    if not codes and user.role:
-        role_stmt = (
-            select(Permission.code)
-            .join(RolePermission, RolePermission.permission_id == Permission.id)
-            .join(Role, Role.id == RolePermission.role_id)
-            .where(Role.name == user.role)
-        )
-        role_rows = await session.execute(role_stmt)
-        codes = {row[0] for row in role_rows.fetchall()}
-
-    return codes
+    return {row[0] for row in rows.fetchall()}
 
 
 def require_permission(permission_code: str) -> Callable[..., User]:

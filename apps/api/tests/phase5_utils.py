@@ -4,6 +4,7 @@ import uuid
 from typing import Any
 
 from httpx import AsyncClient
+from sqlalchemy import select
 
 from app.core.config import get_settings
 from app.core.security import create_access_token, hash_password
@@ -11,6 +12,7 @@ from app.database.models.agent import Agent
 from app.database.models.department import Department
 from app.database.models.mission import Mission
 from app.database.models.organization import Organization
+from app.database.models.rbac import Role, UserRole
 from app.database.session import get_session_factory
 from app.repositories.user_repository import UserRepository
 
@@ -41,6 +43,11 @@ async def create_user_headers(role: str = "member") -> tuple[uuid.UUID, dict[str
             password_hash=hash_password("Phase5-Strong-Password-2026!"),
             role=role,
         )
+        role_row = (
+            await session.execute(select(Role).where(Role.name == role))
+        ).scalar_one_or_none()
+        if role_row is not None:
+            session.add(UserRole(user_id=user.id, role_id=role_row.id))
         await session.commit()
         await session.refresh(user)
         user_id = user.id

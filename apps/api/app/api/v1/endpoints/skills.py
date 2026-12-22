@@ -75,13 +75,13 @@ async def import_skills(
 @router.get("/missions/{mission_id}", response_model=list[MissionSkillSelectionItem])
 async def list_mission_skills(
     mission_id: uuid.UUID,
-    _current_user: Annotated[User, Depends(require_permission("skill:read"))],
+    current_user: Annotated[User, Depends(require_permission("skill:read"))],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> list[MissionSkillSelectionItem]:
     """List skills selected/projected for a mission workspace."""
     service = SkillService(session=session, settings=settings)
-    return await service.list_mission_skills(mission_id=mission_id)
+    return await service.list_mission_skills(mission_id=mission_id, actor=current_user)
 
 
 @router.post("/missions/{mission_id}/select", response_model=list[MissionSkillSelectionItem])

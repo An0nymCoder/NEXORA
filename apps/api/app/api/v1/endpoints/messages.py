@@ -91,3 +91,14 @@ async def mark_message_read(
     """Mark a message as read (idempotent) and return its updated state."""
     service = CommunicationService(session=session)
     return await service.mark_read(message_id=message_id, actor=current_user)
+
+
+@router.post("/{message_id}/archive", response_model=AgentMessageItem)
+async def archive_message(
+    message_id: uuid.UUID,
+    current_user: Annotated[User, Depends(require_permission("communication:write"))],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> AgentMessageItem:
+    """Archive a message (idempotent, org- and participant-checked)."""
+    service = CommunicationService(session=session)
+    return await service.archive_message(message_id=message_id, actor=current_user)

@@ -26,6 +26,7 @@ from app.database.models.conversation import Conversation
 from app.database.models.mission import Mission, MissionDependency
 from app.database.models.organization import Organization
 from app.database.models.plan_draft import AwaPlanDraft
+from app.database.models.rbac import Role, UserRole
 from app.database.models.runtime_session import RuntimeSession
 from app.database.models.user import User
 from app.database.session import get_session_factory
@@ -348,6 +349,10 @@ async def test_analyze_conversation_id_access_control(
             password_hash=hash_password("Other-CEO-Pass-123!"),
             role="ceo",
         )
+        ceo_role = (
+            await session.execute(select(Role).where(Role.name == "ceo"))
+        ).scalar_one()
+        session.add(UserRole(user_id=other_ceo.id, role_id=ceo_role.id))
         other_org_id = await _new_org_in_session(session)
         conv_other_user = Conversation(
             organization_id=org.id,

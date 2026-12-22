@@ -1,16 +1,33 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import EmailStr, Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import (
+    BaseSettings,
+    DotEnvSettingsSource,
+    NoDecode,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 DEFAULT_ENV_FILE = REPO_ROOT / ".env"
+_ENV_FILE_DISABLED_ENVS = {"staging", "production", "test"}
+
+
+def _is_default_env_file(configured: object) -> bool:
+    if configured is None or isinstance(configured, (list, tuple)):
+        return False
+    try:
+        return Path(str(configured)).resolve() == DEFAULT_ENV_FILE.resolve()
+    except OSError:
+        return False
 
 _FORBIDDEN_JWT_PLACEHOLDERS = {
     "dev-only-replace-with-32-plus-char-random-secret",
@@ -37,6 +54,34 @@ class Settings(BaseSettings):
         case_sensitive=True,
     )
 
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        explicit_env_file = os.getenv("ENV_FILE")
+        app_env = os.getenv("APP_ENV")
+        dotenv_source: PydanticBaseSettingsSource | None = dotenv_settings
+        if explicit_env_file:
+            dotenv_source = DotEnvSettingsSource(
+                settings_cls,
+                env_file=explicit_env_file,
+                env_file_encoding="utf-8",
+                case_sensitive=True,
+            )
+        elif app_env in _ENV_FILE_DISABLED_ENVS:
+            # Never auto-load repo `.env` in staging/production/test; keep explicit `_env_file=...`
+            configured = getattr(dotenv_settings, "env_file", None)
+            if _is_default_env_file(configured):
+                dotenv_source = None
+        if dotenv_source is None:
+            return (init_settings, env_settings, file_secret_settings)
+        return (init_settings, env_settings, dotenv_source, file_secret_settings)
+
     APP_ENV: Literal["local", "test", "staging", "production"] = "local"
     APP_NAME: str = "NEXORA"
     LOG_LEVEL: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
@@ -54,7 +99,7 @@ class Settings(BaseSettings):
     CEO_FULL_NAME: str = "Founder & CEO"
     CEO_INITIAL_PASSWORD: SecretStr
 
-    CORS_ORIGINS: list[str] = Field(
+    CORS_ORIGINS: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["http://localhost:3200", "http://127.0.0.1:3200"]
     )
     AGENTS_ROSTER_PATH: str = "agents/roster.json"
@@ -66,6 +111,10 @@ class Settings(BaseSettings):
     RUNTIME_MAX_CONCURRENT_SESSIONS: int = Field(default=2, ge=1, le=8)
     RUNTIME_DEFAULT_TIMEOUT_SECONDS: int = Field(default=60, ge=5, le=600)
     RUNTIME_MAX_OUTPUT_BYTES: int = Field(default=524_288, ge=4096, le=10_485_760)
+    RUNTIME_MAX_MEMORY_MB: int = Field(default=512, ge=64, le=8192)
+    RUNTIME_MAX_PROCESSES: int = Field(default=8, ge=1, le=64)
+    RUNTIME_MAX_RETRIES: int = Field(default=2, ge=0, le=5)
+    RUNTIME_MAX_IDLE_SECONDS: int = Field(default=30, ge=5, le=600)
     RUNTIME_REQUIRED_TOOL_PERMISSION: Literal["strict"] = "strict"
 
     AI_DEFAULT_PROVIDER: str = "antigravity"
@@ -80,7 +129,7 @@ class Settings(BaseSettings):
     AI_MONTHLY_TOKEN_LIMIT: int = Field(default=0, ge=0)
     AI_RESERVATION_TTL_SECONDS: int = Field(default=180, ge=30, le=3600)
     AI_DEFAULT_RESERVATION_TOKENS: int = Field(default=4096, ge=256, le=200_000)
-    AI_MODEL_PRICING_JSON: dict[str, dict[str, float]] = Field(default_factory=dict)
+    AI_MODEL_PRICING_JSON: dict[str, dict[str, Any]] = Field(default_factory=dict)
     AWA_ALLOW_CLIENT_PROVIDER_OVERRIDE: bool = False
     OLLAMA_PLANNING_ENABLED: bool = False
     AWA_ALLOWED_ANTIGRAVITY_MODELS: list[str] = Field(
@@ -117,10 +166,18 @@ class Settings(BaseSettings):
     OPENAI_API_KEY: SecretStr | None = None
     GEMINI_API_KEY: SecretStr | None = None
 
-    EXTERNAL_SKILLS_ROOT: str = "/home/an0nymcoder/Documents/Skills"
+    EXTERNAL_SKILLS_ROOT: str = "/home/an0nymcoder/Documents/Skills_IA/Skills"
     SKILLS_ALLOWLIST_PATH: str = "skills/registry/allowlist.json"
     SKILLS_QUARANTINE_ROOT: str = "var/skills_quarantine"
     SKILLS_ALLOW_SCRIPT_EXECUTION: bool = False
+    LOCAL_RUNTIME_ENABLED: bool = False
+
+    OUTBOX_MAX_ATTEMPTS: int = Field(default=5, ge=1, le=20)
+    OUTBOX_BASE_BACKOFF_SECONDS: float = Field(default=2.0, ge=0.1, le=60.0)
+    OUTBOX_MAX_BACKOFF_SECONDS: float = Field(default=300.0, ge=1.0, le=3600.0)
+    OUTBOX_BATCH_SIZE: int = Field(default=50, ge=1, le=500)
+    OUTBOX_POLL_INTERVAL_SECONDS: float = Field(default=1.0, ge=0.1, le=60.0)
+    OUTBOX_WORKER_HEARTBEAT_TTL_SECONDS: int = Field(default=30, ge=5, le=300)
 
     @field_validator("DATABASE_URL")
     @classmethod
@@ -143,6 +200,8 @@ class Settings(BaseSettings):
             return [str(item).strip() for item in value if str(item).strip()]
         if isinstance(value, str):
             raw = value.strip()
+            if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in {"'", '"'}:
+                raw = raw[1:-1].strip()
             if not raw:
                 return []
             if raw.startswith("["):
@@ -154,7 +213,7 @@ class Settings(BaseSettings):
 
     @field_validator("AI_MODEL_PRICING_JSON", mode="before")
     @classmethod
-    def parse_ai_model_pricing(cls, value: object) -> dict[str, dict[str, float]]:
+    def parse_ai_model_pricing(cls, value: object) -> dict[str, dict[str, Any]]:
         if value is None or value == "":
             return {}
         if isinstance(value, str):
@@ -168,18 +227,39 @@ class Settings(BaseSettings):
             raise ValueError("AI_MODEL_PRICING_JSON must be a JSON object mapping model keys.")
         if not isinstance(parsed, dict):
             raise ValueError("AI_MODEL_PRICING_JSON must be a JSON object.")
-        cleaned: dict[str, dict[str, float]] = {}
+        cleaned: dict[str, dict[str, Any]] = {}
         for k, entry in parsed.items():
             if not isinstance(entry, dict):
                 raise ValueError(f"Tarif invalide pour '{k}' dans AI_MODEL_PRICING_JSON.")
+            is_free = entry.get("free") is True
+            if not is_free and (
+                "input_per_1m_usd" not in entry or "output_per_1m_usd" not in entry
+            ):
+                raise ValueError(
+                    f"Tarif incomplet pour '{k}' dans AI_MODEL_PRICING_JSON : "
+                    "'input_per_1m_usd' et 'output_per_1m_usd' requis sauf si 'free': true."
+                )
             in_rate = float(entry.get("input_per_1m_usd", 0.0))
             out_rate = float(entry.get("output_per_1m_usd", 0.0))
             if in_rate < 0 or out_rate < 0:
                 raise ValueError(f"Tarif négatif interdit pour '{k}'.")
-            cleaned[str(k).strip()] = {
+            cleaned_entry: dict[str, Any] = {
                 "input_per_1m_usd": in_rate,
                 "output_per_1m_usd": out_rate,
             }
+            if "thinking_per_1m_usd" in entry and entry["thinking_per_1m_usd"] is not None:
+                thinking_rate = float(entry["thinking_per_1m_usd"])
+                if thinking_rate < 0:
+                    raise ValueError(f"Tarif négatif interdit pour '{k}'.")
+                cleaned_entry["thinking_per_1m_usd"] = thinking_rate
+            if "cache_read_per_1m_usd" in entry and entry["cache_read_per_1m_usd"] is not None:
+                cache_read_rate = float(entry["cache_read_per_1m_usd"])
+                if cache_read_rate < 0:
+                    raise ValueError(f"Tarif négatif interdit pour '{k}'.")
+                cleaned_entry["cache_read_per_1m_usd"] = cache_read_rate
+            if is_free:
+                cleaned_entry["free"] = True
+            cleaned[str(k).strip()] = cleaned_entry
         return cleaned
 
     @field_validator("AWA_ALLOWED_ANTIGRAVITY_MODELS", "AWA_ALLOWED_OLLAMA_MODELS", mode="before")
@@ -203,13 +283,17 @@ class Settings(BaseSettings):
         jwt_raw = self.JWT_SECRET_KEY.get_secret_value()
         if len(jwt_raw) < 32:
             raise ValueError("JWT_SECRET_KEY must be at least 32 characters long.")
-        if self.APP_ENV != "test" and jwt_raw in _FORBIDDEN_JWT_PLACEHOLDERS:
+        if self.APP_ENV != "test" and (
+            jwt_raw in _FORBIDDEN_JWT_PLACEHOLDERS or "change_me" in jwt_raw.lower()
+        ):
             raise ValueError("JWT_SECRET_KEY must not use a default placeholder value.")
 
         ceo_pw = self.CEO_INITIAL_PASSWORD.get_secret_value()
         if len(ceo_pw) < 12:
             raise ValueError("CEO_INITIAL_PASSWORD must be at least 12 characters long.")
-        if self.APP_ENV != "test" and ceo_pw in _FORBIDDEN_PASSWORD_PLACEHOLDERS:
+        if self.APP_ENV != "test" and (
+            ceo_pw in _FORBIDDEN_PASSWORD_PLACEHOLDERS or "change_me" in ceo_pw.lower()
+        ):
             raise ValueError("CEO_INITIAL_PASSWORD must not use a default placeholder value.")
 
         if not self.CORS_ORIGINS or "*" in self.CORS_ORIGINS:
@@ -241,6 +325,13 @@ class Settings(BaseSettings):
             raise ValueError(
                 "SKILLS_ALLOW_SCRIPT_EXECUTION must remain False; skill scripts cannot execute."
             )
+        return value
+
+    @field_validator("LOCAL_RUNTIME_ENABLED")
+    @classmethod
+    def enforce_local_runtime_disabled(cls, value: bool) -> bool:
+        if value:
+            raise ValueError("LOCAL_RUNTIME_ENABLED must remain False.")
         return value
 
     @field_validator("AI_DEFAULT_PROVIDER", "AWA_PLANNER_PROVIDER")

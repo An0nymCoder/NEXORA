@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import Settings, get_settings
 from app.database.models.user import User
 from app.database.session import get_db_session
 from app.modules.identity.permissions import require_permission
@@ -18,9 +19,10 @@ router = APIRouter(prefix="/supervision", tags=["supervision"])
 async def supervision_overview(
     current_user: Annotated[User, Depends(require_permission("supervision:read"))],
     session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> SupervisionOverview:
     """CEO overview computed from PostgreSQL facts (missions, workflows, governance, events)."""
-    service = SupervisionService(session=session)
+    service = SupervisionService(session=session, settings=settings)
     return await service.overview(actor=current_user)
 
 
@@ -28,7 +30,8 @@ async def supervision_overview(
 async def supervision_agents(
     current_user: Annotated[User, Depends(require_permission("supervision:read"))],
     session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> SupervisionAgentsResponse:
     """Supervise active Phase 1 leads only; Phase 2 specialists stay disabled."""
-    service = SupervisionService(session=session)
+    service = SupervisionService(session=session, settings=settings)
     return await service.agents(actor=current_user)

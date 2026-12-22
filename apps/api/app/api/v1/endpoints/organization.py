@@ -21,12 +21,12 @@ router = APIRouter(prefix="/organization", tags=["organization"])
 
 @router.get("/overview", response_model=OrganizationOverviewResponse)
 async def get_organization_overview(
-    _current_user: Annotated[User, Depends(require_permission("org:read"))],
+    current_user: Annotated[User, Depends(require_permission("org:read"))],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> OrganizationOverviewResponse:
     """Return real persisted organization, departments, and Phase 1/2 agent catalog."""
     service = OrganizationService(session=session)
-    return await service.get_overview()
+    return await service.get_overview(actor=current_user)
 
 
 @router.patch("", response_model=OrganizationSummary)

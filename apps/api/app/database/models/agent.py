@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -45,6 +45,12 @@ class Agent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     exclusions: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     governance_rules: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     ai_routing: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    allowed_tools: Mapped[list[str]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'::jsonb"),
+    )
     phase: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     is_lead: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

@@ -8,6 +8,7 @@ from app.core.config import get_settings
 from app.core.security import create_access_token, hash_password
 from app.database.models.audit_log import AuditLog
 from app.database.models.event import EventRecord
+from app.database.models.rbac import Role, UserRole
 from app.database.session import close_db_engine, get_session_factory, init_db_engine
 from app.main import create_app
 from app.repositories.user_repository import UserRepository
@@ -297,6 +298,10 @@ async def test_phase3_rbac_permissions_enforced(
                 password_hash=hash_password("Viewer-P3-Password-2026!"),
                 role="member",
             )
+            member_role = (
+                await session.execute(select(Role).where(Role.name == "member"))
+            ).scalar_one()
+            session.add(UserRole(user_id=member.id, role_id=member_role.id))
             await session.commit()
             await session.refresh(member)
 

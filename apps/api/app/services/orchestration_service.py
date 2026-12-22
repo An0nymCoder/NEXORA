@@ -781,7 +781,9 @@ class OrchestrationService:
     ) -> OrchestrationDetail:
         orchestration = (
             await self.session.execute(
-                select(Orchestration).where(Orchestration.id == orchestration_id)
+                select(Orchestration)
+                .where(Orchestration.id == orchestration_id)
+                .with_for_update()
             )
         ).scalar_one_or_none()
         if orchestration is None:

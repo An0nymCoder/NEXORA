@@ -584,3 +584,32 @@ class AgentActivityEvent(UUIDPrimaryKeyMixin, Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), index=True
     )
+
+
+class ResourceLock(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Exclusive resource lock preventing concurrent modification by multiple agents."""
+
+    __tablename__ = "resource_locks"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "resource_key", name="uq_resource_locks_org_key"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("organization.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    mission_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("missions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    resource_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    holder_agent_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("agents.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

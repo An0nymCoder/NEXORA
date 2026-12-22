@@ -409,22 +409,7 @@ class _ControlledConversationalGateway(LlmGatewayPort):
                         "complexity": "medium",
                         "estimated_effort": "1-2j",
                         "required_competencies": ["backend_api"],
-                        "selected_skills": [
-                            {
-                                "skill_id": str(uuid.uuid4()),
-                                "slug": "WebDev_API_agy",
-                                "name": "WebDev_API_agy",
-                                "domain": "development",
-                                "sha256_digest": "placeholder",
-                            },
-                            {
-                                "skill_id": str(uuid.uuid4()),
-                                "slug": "Evil_Quarantined_agy",
-                                "name": "Evil_Quarantined_agy",
-                                "domain": "development",
-                                "sha256_digest": "placeholder",
-                            },
-                        ],
+                        "selected_skill_slugs": ["WebDev_API_agy", "Evil_Quarantined_agy"],
                     }
                 ],
             }
@@ -474,15 +459,7 @@ class _ControlledConversationalGateway(LlmGatewayPort):
                         "complexity": "high",
                         "estimated_effort": "1-3j",
                         "required_competencies": ["backend_api"],
-                        "selected_skills": [
-                            {
-                                "skill_id": str(uuid.uuid4()),
-                                "slug": "WebDev_API_agy",
-                                "name": "WebDev_API_agy",
-                                "domain": "development",
-                                "sha256_digest": "placeholder",
-                            }
-                        ],
+                        "selected_skill_slugs": ["WebDev_API_agy"],
                     },
                     {
                         "ref_index": 1,
@@ -501,7 +478,7 @@ class _ControlledConversationalGateway(LlmGatewayPort):
                         "complexity": "medium",
                         "estimated_effort": "1j",
                         "required_competencies": ["video_editing"],
-                        "selected_skills": [],
+                        "selected_skill_slugs": [],
                     },
                 ],
             }

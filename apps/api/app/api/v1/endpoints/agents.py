@@ -18,7 +18,7 @@ router = APIRouter(prefix="/agents", tags=["agents"])
 
 @router.get("", response_model=list[AgentSummary])
 async def list_agents(
-    _current_user: Annotated[User, Depends(require_permission("agent:read"))],
+    current_user: Annotated[User, Depends(require_permission("agent:read"))],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     department_slug: Annotated[str | None, Query()] = None,
     phase: Annotated[int | None, Query(ge=1, le=2)] = None,
@@ -27,6 +27,7 @@ async def list_agents(
     """List all 23 agents (5 Phase 1 leads + 18 disabled Phase 2 specialists)."""
     service = OrganizationService(session=session)
     return await service.list_agents(
+        actor=current_user,
         department_slug=department_slug,
         phase=phase,
         is_enabled=is_enabled,
@@ -36,12 +37,12 @@ async def list_agents(
 @router.get("/{agent_id}", response_model=AgentSummary)
 async def get_agent_detail(
     agent_id: uuid.UUID,
-    _current_user: Annotated[User, Depends(require_permission("agent:read"))],
+    current_user: Annotated[User, Depends(require_permission("agent:read"))],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> AgentSummary:
     """Return full agent sheet including responsibilities, exclusions, and governance rules."""
     service = OrganizationService(session=session)
-    return await service.get_agent_detail(agent_id)
+    return await service.get_agent_detail(agent_id, actor=current_user)
 
 
 @router.patch("/{agent_id}", response_model=AgentSummary)
@@ -53,7 +54,7 @@ async def update_agent(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> AgentSummary:
-    """Update authorized agent metadata while enforcing Phase 2 governance locks."""
+    """Update authorized agent metadata while enforcing governance locks."""
     service = OrganizationService(session=session, settings=settings)
     client_ip = request.client.host if request.client else None
     return await service.update_agent(

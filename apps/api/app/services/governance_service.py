@@ -24,6 +24,7 @@ from app.modules.orchestration.state_machine import validate_mission_transition
 from app.modules.phase5.access import (
     accessible_organization_ids_subquery,
     assert_org_access,
+    is_ceo_user,
 )
 from app.modules.phase5.constants import GOVERNANCE_STATUSES
 from app.repositories.audit_repository import AuditRepository
@@ -58,7 +59,7 @@ class GovernanceService:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Action de gouvernance interdite à une identité agent IA.",
             )
-        if not (actor.role.lower() == "ceo" or actor.is_superuser):
+        if not is_ceo_user(actor):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Validation CEO requise pour cette action de gouvernance.",
@@ -167,12 +168,13 @@ class GovernanceService:
             counts_by_status=counts,
         )
 
-    async def _get_request(self, request_id: uuid.UUID) -> GovernanceRequest:
-        row = (
-            await self.session.execute(
-                select(GovernanceRequest).where(GovernanceRequest.id == request_id)
-            )
-        ).scalar_one_or_none()
+    async def _get_request(
+        self, request_id: uuid.UUID, *, for_update: bool = False
+    ) -> GovernanceRequest:
+        stmt = select(GovernanceRequest).where(GovernanceRequest.id == request_id)
+        if for_update:
+            stmt = stmt.with_for_update()
+        row = (await self.session.execute(stmt)).scalar_one_or_none()
         if row is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -189,7 +191,7 @@ class GovernanceService:
         ip_address: str | None = None,
     ) -> GovernanceDecisionResponse:
         self._require_ceo(actor)
-        request = await self._get_request(request_id)
+        request = await self._get_request(request_id, for_update=True)
         await assert_org_access(self.session, actor, request.organization_id)
         corr_id = correlation_id_ctx.get()
         if request.status != "PENDING":
@@ -292,10 +294,13 @@ class GovernanceService:
             collaboration_status=collaboration_status,
         )
 
-    async def _get_mission(self, mission_id: uuid.UUID) -> Mission:
-        mission = (
-            await self.session.execute(select(Mission).where(Mission.id == mission_id))
-        ).scalar_one_or_none()
+    async def _get_mission(
+        self, mission_id: uuid.UUID, *, for_update: bool = False
+    ) -> Mission:
+        stmt = select(Mission).where(Mission.id == mission_id)
+        if for_update:
+            stmt = stmt.with_for_update()
+        mission = (await self.session.execute(stmt)).scalar_one_or_none()
         if mission is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Mission introuvable."
@@ -307,7 +312,8 @@ class GovernanceService:
     ) -> list[EventEnvelope]:
         orchestration = (
             await self.session.execute(
-                select(Orchestration).where(
+                select(Orchestration)
+                .where(
                     (Orchestration.mission_id == mission.id)
                     | (
                         Orchestration.id.in_(
@@ -317,6 +323,7 @@ class GovernanceService:
                         )
                     )
                 )
+                .with_for_update()
             )
         ).scalars().first()
         if orchestration is None:
@@ -351,7 +358,7 @@ class GovernanceService:
         ip_address: str | None,
     ) -> MissionActionResponse:
         self._require_ceo(actor)
-        mission = await self._get_mission(mission_id)
+        mission = await self._get_mission(mission_id, for_update=True)
         await assert_org_access(self.session, actor, mission.organization_id)
         corr_id = correlation_id_ctx.get()
         previous = mission.status

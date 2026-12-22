@@ -8,6 +8,7 @@ from app.database.models.collaboration import (
     GovernanceRequest,
     Orchestration,
     OrchestrationTask,
+    ResourceLock,
     TaskAssignment,
     WorkflowDefinition,
     WorkflowInstance,
@@ -16,15 +17,17 @@ from app.database.models.collaboration import (
 )
 from app.database.models.conversation import Conversation, ConversationMessage
 from app.database.models.department import Department
-from app.database.models.event import EventRecord
-from app.database.models.mission import Mission, MissionDependency, MissionLog
+from app.database.models.event import EventOutbox, EventRecord
+from app.database.models.mission import Mission, MissionDeliverable, MissionDependency, MissionLog
 from app.database.models.organization import Organization
 from app.database.models.plan_draft import AwaPlanDraft
 from app.database.models.rbac import Permission, Role, RolePermission, UserRole
 from app.database.models.runtime_session import RuntimeSession
 from app.database.models.skill import (
+    AgentSkill,
     MissionSkillSelection,
     Skill,
+    SkillExecution,
     SkillImportLog,
     SkillReviewHistory,
 )
@@ -40,6 +43,7 @@ __all__ = [
     "Agent",
     "AuditLog",
     "EventRecord",
+    "EventOutbox",
     "Role",
     "Permission",
     "RolePermission",
@@ -47,10 +51,12 @@ __all__ = [
     "Conversation",
     "ConversationMessage",
     "Mission",
+    "MissionDeliverable",
     "MissionDependency",
     "MissionLog",
     "Orchestration",
     "OrchestrationTask",
+    "ResourceLock",
     "TaskAssignment",
     "AgentMessage",
     "CollaborationRequest",
@@ -62,6 +68,8 @@ __all__ = [
     "AgentActivityEvent",
     "RuntimeSession",
     "Skill",
+    "AgentSkill",
+    "SkillExecution",
     "SkillImportLog",
     "SkillReviewHistory",
     "MissionSkillSelection",

@@ -412,6 +412,13 @@ class SupervisionOverview(BaseModel):
     disabled_specialists: int
     pending_collaborations: int
     pending_governance_requests: int
+    phase6_execution_locked: bool = True
+    missions_awaiting_execution_auth: int = 0
+    runtime_sessions_active: int = 0
+    outbox_pending_count: int = 0
+    outbox_failed_count: int = 0
+    budget_spent_usd: float = 0.0
+    budget_limit_usd: float = 0.0
     recent_events: list[EventEnvelope] = Field(default_factory=list)
     counts_by_status_meta: dict[str, Any] = Field(default_factory=dict)
 

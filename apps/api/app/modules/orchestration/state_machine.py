@@ -39,7 +39,7 @@ ALLOWED_MISSION_TRANSITIONS: dict[str, set[str]] = {
     "running": {"review", "blocked", "failed", "cancelled"},
     "blocked": {"queued", "running", "cancelled"},
     "review": {"completed", "running", "failed", "cancelled"},
-    "failed": {"queued", "cancelled"},
+    "failed": {"queued", "awaiting_approval", "cancelled"},
     "completed": set(),
     "cancelled": set(),
 }
@@ -52,6 +52,7 @@ def validate_mission_transition(
     current_status: str,
     target_status: str,
     reopen: bool = False,
+    requires_ceo_approval: bool = False,
 ) -> tuple[bool, str | None]:
     """Validate a mission status transition against the state machine."""
     if target_status not in ALL_MISSION_STATUSES:
@@ -59,6 +60,12 @@ def validate_mission_transition(
 
     if current_status == target_status:
         return False, f"La mission est déjà au statut '{current_status}'."
+
+    if current_status == "failed" and target_status == "queued" and requires_ceo_approval:
+        return (
+            False,
+            "Cette mission requiert une approbation CEO : relancez via 'awaiting_approval'.",
+        )
 
     if current_status == "completed":
         if reopen and target_status in REOPEN_ALLOWED_TARGETS:

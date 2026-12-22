@@ -68,3 +68,15 @@ def accessible_organization_ids_subquery(user: User):
     if _is_global_admin(user):
         return None
     return select(Organization.id).where(Organization.owner_user_id == user.id)
+
+
+async def accessible_organization_ids(
+    session: AsyncSession, user: User
+) -> set[uuid.UUID] | None:
+    """Resolve accessible organization ids (None means global access across organizations)."""
+    if _is_global_admin(user):
+        return None
+    rows = await session.execute(
+        select(Organization.id).where(Organization.owner_user_id == user.id)
+    )
+    return set(rows.scalars().all())

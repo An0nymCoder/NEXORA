@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 from app.schemas.runtime import RuntimeInstructionRequest
 
 AUTHORIZED_ANTIGRAVITY_BINARY = Path("/usr/local/libexec/agy/agy")
+
+_SAFE_CLI_TOKEN_RE = re.compile(r"^[a-zA-Z0-9._:-]{1,120}$")
+_ALLOWED_EFFORT_VALUES = frozenset({"none", "low", "medium", "high", "xhigh", "max"})
 
 _FORBIDDEN_FLAGS = {
     "--dangerously-skip-permissions",
@@ -108,16 +112,32 @@ def build_antigravity_cli_args(
         argv.extend(["--json-schema", json.dumps(request.json_schema, separators=(",", ":"))])
 
     if request.model_name:
-        argv.extend(["--model", request.model_name])
+        model_tok = request.model_name.strip()
+        if model_tok.startswith("-") or not _SAFE_CLI_TOKEN_RE.fullmatch(model_tok):
+            raise RuntimeSecurityError(f"Unsafe or malformed model_name: '{request.model_name}'")
+        argv.extend(["--model", model_tok])
 
     if request.effort:
-        argv.extend(["--effort", request.effort])
+        effort_tok = request.effort.strip()
+        if effort_tok not in _ALLOWED_EFFORT_VALUES:
+            raise RuntimeSecurityError(f"Unsupported effort level: '{request.effort}'")
+        argv.extend(["--effort", effort_tok])
 
     if request.external_conversation_id:
-        argv.extend(["--conversation", request.external_conversation_id])
+        conv_tok = request.external_conversation_id.strip()
+        if conv_tok.startswith("-") or not _SAFE_CLI_TOKEN_RE.fullmatch(conv_tok):
+            raise RuntimeSecurityError(
+                "Unsafe or malformed external_conversation_id: "
+                f"'{request.external_conversation_id}'"
+            )
+        argv.extend(["--conversation", conv_tok])
 
-    # Defensive verification that no forbidden flag leaked into argv flags.
-    flag_tokens = {token for i, token in enumerate(argv) if i != 2 and token.startswith("--")}
+    # Defensive verification that no forbidden flag (including --flag=value) leaked into argv.
+    flag_tokens = {
+        token.split("=", 1)[0]
+        for i, token in enumerate(argv)
+        if i != 2 and token.startswith("--")
+    }
     violating = flag_tokens.intersection(_FORBIDDEN_FLAGS)
     if violating:
         raise RuntimeSecurityError(f"Forbidden runtime flags detected: {sorted(violating)}")

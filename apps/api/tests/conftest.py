@@ -46,6 +46,12 @@ def test_env_urls() -> dict[str, str]:
         raise RuntimeError("DATABASE_URL and REDIS_URL must be configured for integration tests.")
 
     test_db_url = _replace_db_name(base_db, "nexora_test")
+    parsed_test = urlparse(test_db_url)
+    if parsed_test.hostname not in {"127.0.0.1", "localhost", None} or parsed_test.port == 5443:
+        raise RuntimeError(
+            f"Refusing to run destructive test suite against non-local/staging DB: "
+            f"{parsed_test.hostname}:{parsed_test.port}"
+        )
     admin_db_url = _replace_db_name(base_db, "postgres").replace(
         "postgresql+asyncpg://", "postgresql://"
     )

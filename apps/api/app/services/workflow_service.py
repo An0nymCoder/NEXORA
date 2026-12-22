@@ -15,6 +15,7 @@ from app.database.models.collaboration import (
     AgentActivityEvent,
     Orchestration,
     OrchestrationTask,
+    TaskAssignment,
     WorkflowDefinition,
     WorkflowInstance,
     WorkflowStep,
@@ -182,9 +183,21 @@ class WorkflowService:
                 await self.session.execute(select(Mission).where(Mission.id.in_(mission_ids)))
             ).scalars().all()
             missions = {m.id: m for m in rows}
+        active_assignments: dict[uuid.UUID, TaskAssignment] = {}
+        if mission_ids:
+            a_rows = (
+                await self.session.execute(
+                    select(TaskAssignment).where(
+                        TaskAssignment.mission_id.in_(mission_ids),
+                        TaskAssignment.status == "ACTIVE",
+                    )
+                )
+            ).scalars().all()
+            active_assignments = {row.mission_id: row for row in a_rows}
         agent_map: dict[uuid.UUID, Agent] = {}
-        if missions:
-            agent_ids = {m.assigned_agent_id for m in missions.values()}
+        agent_ids: set[uuid.UUID] = {m.assigned_agent_id for m in missions.values()}
+        agent_ids.update(a.agent_id for a in active_assignments.values() if a.agent_id)
+        if agent_ids:
             agents = (
                 await self.session.execute(select(Agent).where(Agent.id.in_(agent_ids)))
             ).scalars().all()
@@ -192,7 +205,13 @@ class WorkflowService:
         items: list[WorkflowStepItem] = []
         for step in steps:
             mission = missions.get(step.mission_id)
-            agent = agent_map.get(mission.assigned_agent_id) if mission else None
+            active = active_assignments.get(step.mission_id)
+            agent_id = (
+                active.agent_id
+                if active
+                else (mission.assigned_agent_id if mission else None)
+            )
+            agent = agent_map.get(agent_id) if agent_id else None
             items.append(
                 WorkflowStepItem(
                     id=step.id,
@@ -385,6 +404,15 @@ class WorkflowService:
                 status_code=status.HTTP_404_NOT_FOUND, detail="Workflow introuvable."
             )
         await assert_org_access(self.session, actor, instance.organization_id)
+        # Serialize all lifecycle operations of the underlying orchestration (manual
+        # transitions, delegation, governance and deterministic recomputes).
+        orchestration = (
+            await self.session.execute(
+                select(Orchestration)
+                .where(Orchestration.id == instance.orchestration_id)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
 
         if payload.idempotency_key:
             existing = (
@@ -437,6 +465,74 @@ class WorkflowService:
             await self.session.commit()
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=reason)
 
+        if payload.target_status == "READY":
+            from app.modules.phase5.orchestrator import (
+                active_assignment_for,
+                is_mission_approved,
+                is_valid_active_lead,
+            )
+
+            step_mission = (
+                await self.session.execute(select(Mission).where(Mission.id == step.mission_id))
+            ).scalar_one_or_none()
+            if step_mission is not None and not await is_mission_approved(
+                self.session, step_mission
+            ):
+                await self.audit.record(
+                    actor_user_id=actor.id,
+                    actor_type="user",
+                    action="workflow.transition.denied",
+                    target_type="workflow_step",
+                    target_id=str(step.id),
+                    status="denied",
+                    correlation_id=corr_id,
+                    ip_address=ip_address,
+                    details={
+                        "from": step.status,
+                        "to": payload.target_status,
+                        "reason": "mission_not_approved",
+                        "mission_status": step_mission.status,
+                    },
+                )
+                await self.session.commit()
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Validation CEO requise avant le passage en READY.",
+                )
+            if step_mission is not None:
+                active = await active_assignment_for(self.session, step_mission.id)
+                assigned_agent = None
+                if active is not None:
+                    assigned_agent = (
+                        await self.session.execute(
+                            select(Agent).where(Agent.id == active.agent_id)
+                        )
+                    ).scalar_one_or_none()
+                if not await is_valid_active_lead(assigned_agent, step_mission.department_id):
+                    await self.audit.record(
+                        actor_user_id=actor.id,
+                        actor_type="user",
+                        action="workflow.transition.denied",
+                        target_type="workflow_step",
+                        target_id=str(step.id),
+                        status="denied",
+                        correlation_id=corr_id,
+                        ip_address=ip_address,
+                        details={
+                            "from": step.status,
+                            "to": payload.target_status,
+                            "reason": "no_valid_active_lead",
+                        },
+                    )
+                    await self.session.commit()
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=(
+                            "Passage en READY refusé : aucun responsable Phase 1 actif "
+                            "n'est assigné à cette tâche."
+                        ),
+                    )
+
         unmet = await self._unmet_dependency_ids(step)
         ready_ok, ready_reason = validate_ready_conditions(
             target_status=payload.target_status, unmet_dependency_ids=unmet
@@ -474,7 +570,9 @@ class WorkflowService:
                 task.previous_status = task.status
                 task.status = payload.target_status
                 task.blocked_reason = (
-                    ready_reason if payload.target_status == "BLOCKED" and ready_reason else ""
+                    (payload.reason.strip() or ready_reason or "Étape bloquée manuellement.")
+                    if payload.target_status == "BLOCKED"
+                    else ""
                 )
                 if payload.target_status == "READY":
                     now = datetime.now(UTC)
@@ -499,11 +597,6 @@ class WorkflowService:
         instance.status = await self._workflow_status(steps)
         waves = [s.wave for s in steps if s.status not in {"COMPLETED", "CANCELLED"}]
         instance.current_wave = min(waves) if waves else 0
-        orchestration = (
-            await self.session.execute(
-                select(Orchestration).where(Orchestration.id == instance.orchestration_id)
-            )
-        ).scalar_one_or_none()
         if orchestration is not None:
             tasks = list(
                 (

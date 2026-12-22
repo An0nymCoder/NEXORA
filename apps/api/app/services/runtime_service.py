@@ -16,6 +16,7 @@ from app.database.models.mission import Mission, MissionLog
 from app.database.models.runtime_session import RuntimeSession
 from app.database.models.user import User
 from app.modules.events.event_manager import persist_event, publish_event_to_redis
+from app.modules.phase5.access import accessible_organization_ids, assert_org_access
 from app.modules.runtime.port import AgentRuntimePort
 from app.modules.runtime.security import RuntimeSecurityError
 from app.modules.runtime.workspace import MissionWorkspace, MissionWorkspaceManager
@@ -63,20 +64,37 @@ class RuntimeService:
             required_tool_permission=self.settings.RUNTIME_REQUIRED_TOOL_PERMISSION,
             max_concurrent_sessions=self.settings.RUNTIME_MAX_CONCURRENT_SESSIONS,
             default_timeout_seconds=self.settings.RUNTIME_DEFAULT_TIMEOUT_SECONDS,
-            workspaces_root=str(self.workspaces.workspaces_root),
+            workspaces_root=Path(self.workspaces.workspaces_root).name,
         )
 
     async def list_sessions(
         self,
         *,
+        actor: User | None = None,
+        organization_id: uuid.UUID | None = None,
         mission_id: uuid.UUID | None = None,
         limit: int = 50,
     ) -> list[RuntimeSessionSummary]:
-        org = await self.org_repo.get_organization_by_slug("nexora")
-        if org is None:
-            return []
+        org_id: uuid.UUID | None = organization_id
+        if actor is not None:
+            if org_id is not None:
+                await assert_org_access(self.session, actor, org_id)
+            else:
+                allowed = await accessible_organization_ids(self.session, actor)
+                if allowed is not None:
+                    if not allowed:
+                        raise HTTPException(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Aucune organisation accessible pour cet utilisateur.",
+                        )
+                    org_id = next(iter(allowed))
+        if org_id is None:
+            org = await self.org_repo.get_organization_by_slug("nexora")
+            if org is None:
+                return []
+            org_id = org.id
         rows = await self.repo.list_recent(
-            organization_id=org.id,
+            organization_id=org_id,
             mission_id=mission_id,
             limit=limit,
         )
@@ -86,6 +104,7 @@ class RuntimeService:
         self,
         *,
         mission_id: uuid.UUID,
+        actor: User | None = None,
     ) -> MissionWorkspace:
         """Build an isolated workspace directory from an existing PostgreSQL mission."""
         mission = (
@@ -95,8 +114,15 @@ class RuntimeService:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Mission introuvable."
             )
+        if actor is not None:
+            await assert_org_access(self.session, actor, mission.organization_id)
         agent = (
-            await self.session.execute(select(Agent).where(Agent.id == mission.assigned_agent_id))
+            await self.session.execute(
+                select(Agent).where(
+                    Agent.id == mission.assigned_agent_id,
+                    Agent.organization_id == mission.organization_id,
+                )
+            )
         ).scalar_one_or_none()
         if agent is None:
             raise HTTPException(
@@ -136,17 +162,28 @@ class RuntimeService:
         if self.runtime is None:
             raise RuntimeSecurityError("No AgentRuntimePort instance configured.")
 
-        org = await self.org_repo.get_organization_by_slug("nexora")
-        if org is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail="Organization not found."
-            )
+        allowed = await accessible_organization_ids(self.session, actor)
+        if allowed is not None:
+            if not allowed:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Aucune organisation accessible pour cet utilisateur.",
+                )
+            org_id = next(iter(allowed))
+        else:
+            org = await self.org_repo.get_organization_by_slug("nexora")
+            if org is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND, detail="Organization not found."
+                )
+            org_id = org.id
+        await assert_org_access(self.session, actor, org_id)
 
         identity = self.runtime.identify()
         agent = (
             await self.session.execute(
                 select(Agent).where(
-                    Agent.organization_id == org.id,
+                    Agent.organization_id == org_id,
                     Agent.slug == request.agent_slug,
                 )
             )
@@ -155,10 +192,34 @@ class RuntimeService:
             raise RuntimeSecurityError(
                 f"Agent '{request.agent_slug}' is disabled or missing and cannot use a runtime."
             )
+        if not identity.is_simulated:
+            if not self.settings.ANTIGRAVITY_RUNTIME_ENABLED:
+                raise RuntimeSecurityError(
+                    "ANTIGRAVITY_RUNTIME_ENABLED=false : exécution réelle verrouillée."
+                )
+            if not agent.is_executable:
+                raise RuntimeSecurityError(
+                    f"Agent '{agent.slug}' a is_executable=False : exécution réelle interdite."
+                )
+
+        if request.mission_id is not None:
+            mission = (
+                await self.session.execute(
+                    select(Mission).where(
+                        Mission.id == request.mission_id,
+                        Mission.organization_id == org_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if mission is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Mission introuvable dans l'organisation.",
+                )
 
         record = RuntimeSession(
             id=request.session_id,
-            organization_id=org.id,
+            organization_id=org_id,
             mission_id=request.mission_id,
             conversation_id=request.conversation_id,
             started_by_user_id=actor.id,

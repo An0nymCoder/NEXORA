@@ -73,6 +73,8 @@ class OrganizationOverviewResponse(BaseModel):
 
 
 class OrganizationUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str | None = Field(default=None, min_length=2, max_length=150)
     vision: str | None = Field(default=None, min_length=5, max_length=2000)
 
@@ -84,6 +86,8 @@ class DepartmentDetailResponse(BaseModel):
 
 
 class DepartmentUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str | None = Field(default=None, min_length=2, max_length=120)
     mission: str | None = Field(default=None, min_length=5, max_length=2000)
     color_hex: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
@@ -91,6 +95,8 @@ class DepartmentUpdateRequest(BaseModel):
 
 class AgentUpdateRequest(BaseModel):
     """Editable non-governance metadata for Phase 2 administration."""
+
+    model_config = ConfigDict(extra="forbid")
 
     display_name: str | None = Field(default=None, min_length=2, max_length=120)
     role_title: str | None = Field(default=None, min_length=2, max_length=150)

@@ -8,36 +8,9 @@ from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
+import app.database.models  # noqa: F401
 from app.core.config import get_settings
 from app.database.base import Base
-from app.database.models import (  # noqa: F401
-    Agent,
-    AgentActivityEvent,
-    AgentMessage,
-    AuditLog,
-    CollaborationRequest,
-    Conversation,
-    ConversationMessage,
-    Department,
-    EventRecord,
-    GovernanceRequest,
-    Mission,
-    MissionDependency,
-    MissionLog,
-    Orchestration,
-    OrchestrationTask,
-    Organization,
-    Permission,
-    Role,
-    RolePermission,
-    TaskAssignment,
-    User,
-    UserRole,
-    WorkflowDefinition,
-    WorkflowInstance,
-    WorkflowStep,
-    WorkflowTransition,
-)
 
 config = context.config
 

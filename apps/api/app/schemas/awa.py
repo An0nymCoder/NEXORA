@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.modules.orchestration.planner import AwaAnalysisResult
+from app.modules.orchestration.planner import AwaAnalysisResult, PlannedMissionDraft
 from app.schemas.conversations import ConversationMessageItem
 from app.schemas.missions import MissionSummary
 
@@ -15,7 +15,7 @@ class AwaAnalyzeRequest(BaseModel):
     """CEO request submitted to Awa's real planning engine."""
 
     title: str | None = Field(default=None, max_length=200)
-    ceo_request: str = Field(..., min_length=2, max_length=8000)
+    ceo_request: str = Field(..., min_length=3, max_length=4000)
     conversation_context: str = Field(default="", max_length=4000)
     conversation_id: uuid.UUID | None = None
     use_runtime: bool = False
@@ -24,8 +24,8 @@ class AwaAnalyzeRequest(BaseModel):
     @classmethod
     def validate_ceo_request(cls, value: str) -> str:
         stripped = value.strip()
-        if len(stripped) < 2:
-            raise ValueError("La demande CEO ne peut pas être vide.")
+        if len(stripped) < 3:
+            raise ValueError("La demande CEO doit contenir au moins 3 caractères.")
         return stripped
 
 
@@ -34,6 +34,14 @@ class AwaDraftDecisionRequest(BaseModel):
 
     reason: str = Field(default="Décision CEO validée.", min_length=2, max_length=2000)
     project_skills_to_workspaces: bool = True
+
+
+class AwaDraftUpdateRequest(BaseModel):
+    """CEO-only amendment payload for an unapproved Awa mission plan draft."""
+
+    title: str | None = Field(default=None, min_length=3, max_length=200)
+    reason: str = Field(default="Ajustement CEO du brouillon.", min_length=2, max_length=2000)
+    proposed_missions: list[PlannedMissionDraft] | None = Field(default=None, max_length=20)
 
 
 class AwaPlanDraftSummary(BaseModel):
@@ -102,6 +110,7 @@ class AwaLlmStatusResponse(BaseModel):
     default_provider: str = "antigravity"
     default_model: str = "gemini-4-hydrogen-low"
     planning_llm_enabled: bool
+    ollama_planning_enabled: bool = False
     mission_runtime_enabled: bool
     retry_attempts: int
     timeout_seconds: int
@@ -119,7 +128,7 @@ EffortLiteral = Literal["none", "low", "medium", "high", "xhigh", "max"]
 
 class AwaConversationCreateRequest(BaseModel):
     title: str = Field(..., min_length=2, max_length=200)
-    initial_message: str | None = Field(default=None, min_length=2, max_length=8000)
+    initial_message: str | None = Field(default=None, min_length=3, max_length=4000)
     provider: str | None = Field(default=None, min_length=2, max_length=64)
     model: str | None = Field(default=None, min_length=2, max_length=120)
     effort: EffortLiteral | None = None
@@ -127,7 +136,7 @@ class AwaConversationCreateRequest(BaseModel):
 
 
 class AwaConversationMessageRequest(BaseModel):
-    content: str = Field(..., min_length=2, max_length=8000)
+    content: str = Field(..., min_length=3, max_length=4000)
     provider: str | None = Field(default=None, min_length=2, max_length=64)
     model: str | None = Field(default=None, min_length=2, max_length=120)
     effort: EffortLiteral | None = None

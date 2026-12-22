@@ -27,6 +27,12 @@ class AuditLog(UUIDPrimaryKeyMixin, Base):
         nullable=True,
         index=True,
     )
+    organization_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("organization.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     actor_type: Mapped[str] = mapped_column(String(32), nullable=False, default="user")
     action: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
     target_type: Mapped[str] = mapped_column(String(64), nullable=False)

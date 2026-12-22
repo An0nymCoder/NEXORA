@@ -10,6 +10,7 @@ from app.api.v1.endpoints import (
     delegations,
     departments,
     events,
+    execution,
     governance,
     health,
     messages,
@@ -19,6 +20,7 @@ from app.api.v1.endpoints import (
     runtime,
     skills,
     supervision,
+    virtual_office,
     workflows,
 )
 
@@ -42,3 +44,5 @@ api_v1_router.include_router(collaborations.router)
 api_v1_router.include_router(workflows.router)
 api_v1_router.include_router(governance.router)
 api_v1_router.include_router(supervision.router)
+api_v1_router.include_router(execution.router)
+api_v1_router.include_router(virtual_office.router)

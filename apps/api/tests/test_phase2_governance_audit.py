@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
 
 from app.core.config import get_settings
 from app.core.security import create_access_token, hash_password
+from app.database.models.rbac import Role, UserRole
 from app.database.session import get_session_factory
 from app.repositories.user_repository import UserRepository
 
@@ -27,6 +29,10 @@ async def test_rbac_blocks_unauthorized_member_and_ai_agent_roles(
                 password_hash=hash_password("Viewer-Pass-2026!"),
                 role="member",
             )
+            member_role = (
+                await session.execute(select(Role).where(Role.name == "member"))
+            ).scalar_one()
+            session.add(UserRole(user_id=member.id, role_id=member_role.id))
         ai_identity = await repo.get_by_email("awa-identity@nexora.dev")
         if ai_identity is None:
             ai_identity = await repo.create(
@@ -35,6 +41,10 @@ async def test_rbac_blocks_unauthorized_member_and_ai_agent_roles(
                 password_hash=hash_password("Agent-Locked-Pass-2026!"),
                 role="ai_agent",
             )
+            ai_role = (
+                await session.execute(select(Role).where(Role.name == "ai_agent"))
+            ).scalar_one()
+            session.add(UserRole(user_id=ai_identity.id, role_id=ai_role.id))
         await session.commit()
         await session.refresh(member)
         await session.refresh(ai_identity)
@@ -52,13 +62,27 @@ async def test_rbac_blocks_unauthorized_member_and_ai_agent_roles(
         settings=settings,
     )
 
-    # Member can read departments but cannot mutate or read audit logs
+    # Member without org ownership cannot read org departments, mutate, or read audit logs
+    ceo_login = await api_client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": configured_test_env["CEO_EMAIL"],
+            "password": configured_test_env["CEO_INITIAL_PASSWORD"],
+        },
+    )
+    assert ceo_login.status_code == 200
+    ceo_depts = await api_client.get(
+        "/api/v1/departments",
+        headers={"Authorization": f"Bearer {ceo_login.json()['access_token']}"},
+    )
+    assert ceo_depts.status_code == 200
+    dept_id = ceo_depts.json()[0]["id"]
+
     depts_resp = await api_client.get(
         "/api/v1/departments",
         headers={"Authorization": f"Bearer {member_token}"},
     )
-    assert depts_resp.status_code == 200
-    dept_id = depts_resp.json()[0]["id"]
+    assert depts_resp.status_code == 403
 
     member_patch = await api_client.patch(
         f"/api/v1/departments/{dept_id}",

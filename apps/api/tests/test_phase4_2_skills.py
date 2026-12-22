@@ -543,7 +543,7 @@ async def test_skill_manager_workflow_rbac_sha256_sse_and_mission_distribution(
             (await session.execute(select(Skill).where(Skill.id == safe_sk.id))).scalar_one()
         )
         revoked = (await session.execute(select(Skill).where(Skill.id == safe_sk.id))).scalar_one()
-        assert revoked.status == "PENDING_REVIEW"
+        assert revoked.status == "QUARANTINED"
         assert revoked.source_modified_detected is True
 
         # Source modification detection on re-import

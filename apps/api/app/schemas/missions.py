@@ -94,6 +94,11 @@ class MissionCreateRequest(BaseModel):
     expected_deliverables: list[str] = Field(default_factory=list)
     acceptance_criteria: list[str] = Field(default_factory=list)
     requires_ceo_approval: bool = False
+    approval_reason: str | None = Field(default=None, max_length=1000)
+    constraints: list[str] = Field(default_factory=list)
+    complexity: str | None = Field(default=None, max_length=32)
+    estimated_effort: str | None = Field(default=None, max_length=64)
+    required_competencies: list[str] = Field(default_factory=list)
     due_at: datetime | None = None
     parent_mission_id: uuid.UUID | None = None
     conversation_id: uuid.UUID | None = None
